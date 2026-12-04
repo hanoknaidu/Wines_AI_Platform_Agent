@@ -1,16 +1,44 @@
-# SipGuide AI — chat frontend (Phase 1)
+# SipGuide AI — chat frontend
 
-The customer-support chat UI for the store. React 19 + Vite + TypeScript. In Phase 1 every reply comes from a local mock agent, and conversations are saved in the browser's localStorage.
+The customer-support chat UI for the store. React 19 + Vite + TypeScript. It runs against the FastAPI backend in the repo root: conversations live on the server, and answers stream in over Server-Sent Events.
 
 ## Run
 
 ```bash
+# 1. the backend (repo root), on :8000 — see the root README
+uvicorn app.main:app --reload
+
+# 2. the UI
 cd frontend
 npm install
-npm run dev        # http://localhost:5173
+npm run dev        # http://localhost:5173, proxies /api → http://localhost:8000
 npm test           # unit tests (Vitest)
 npm run build      # typecheck + production build into dist/
 ```
+
+| Variable | Default | Use |
+|---|---|---|
+| `VITE_API_PROXY_TARGET` | `http://localhost:8000` | Where `npm run dev` / `npm run preview` proxy `/api` |
+| `VITE_API_BASE_URL` | empty (same origin) | Backend origin for a build served elsewhere (add it to the backend's `CORS_ORIGINS`) |
+| `VITE_USE_MOCK` | `false` | `true` = Phase 1 mode: local mock agent, history in localStorage, no backend |
+
+**Sign-in.** There is none yet. The app asks the backend's dev-only `POST /api/v1/auth/dev-token` for seed customer **C-100005** (`config.customerId`), keeps the token in memory and fetches a new one on a 401. `src/api/auth.ts` is the one place to swap in a real identity provider.
+
+## Backend integration
+
+| UI | API |
+|---|---|
+| History list (on load, newest first) | `GET /agent/sessions` (paged) |
+| Open a conversation | `GET /agent/sessions/{id}/messages` (paged; loaded the first time it's opened) |
+| First message of a new conversation | `POST /agent/sessions` with the client's `conv_…` ID and title, then the stream |
+| Send / confirm / retry | `POST /agent/chat/stream`: `run_started` → `progress` (the pending line says what it's checking) → `delta` (the answer appears as it arrives) → `done` |
+| Delete one / Clear history | `DELETE /agent/sessions/{id}` / `DELETE /agent/sessions` |
+
+- **Source of truth.** The server holds conversations, turns and their metadata (offers, receipts, tickets, failures). The browser keeps only what the server can't know (`src/lib/uiState.ts`): which offers were declined or sent for a reopen review, and which conversation was open.
+- **Context.** The backend rebuilds context from the session's stored messages, so the HTTP client doesn't send `context` (`ChatRequest` forbids extra fields). The mock still uses it.
+- **Stop.** Stop closes the stream, but the run finishes on the server and is saved (a confirmed cancellation is never cut off). After a reload, a stopped turn shows the answer the server saved.
+- **Redaction.** The backend stores messages PII-redacted. After a reload, an email or phone number you typed comes back masked.
+- **Errors.** API errors keep the backend's envelope (`{error: {code, message, retryable}}`); `src/api/http.ts` turns rate limits, missing sessions and network failures into plain words on the failed turn.
 
 ## What it does
 
@@ -38,11 +66,11 @@ Conversation  id = conv_<32 hex>   ← Conversation ID, sent to the backend as s
       status   pending | complete | error
 ```
 
-A conversation is only created when its first message is sent, so empty conversations never reach the history. `buildAgentContext()` (`src/lib/context.ts`) turns the earlier completed turns into the ordered `{message_id, role, content}` list that goes to the agent with each new message. It keeps the last 10 turns, set by `contextTurnLimit` in `src/config.ts`.
+A conversation is only created when its first message is sent, so empty conversations never reach the history. `buildAgentContext()` (`src/lib/context.ts`) turns the earlier completed turns into the ordered `{message_id, role, content}` list the mock agent reads (the backend rebuilds context from the stored messages instead). It keeps the last 10 turns, set by `contextTurnLimit` in `src/config.ts`.
 
-In dev builds a **Developer IDs** disclosure under each turn shows the conversation, turn, message and run IDs.
+A turn loaded from the server uses its `run_id` as its ID. In dev builds a **Developer IDs** disclosure under each turn shows the conversation, turn, message and run IDs.
 
-## Mock agent (`src/mock/mockAgent.ts`)
+## Mock agent (`src/mock/mockAgent.ts`, `VITE_USE_MOCK=true`)
 
 Keyword rules return the exact `ChatResponse` shape of `POST /api/v1/agent/chat`, using fictional seed customer **C-100005** (Aisha) and orders **WA-100105** / **WA-100114** from `_DB/`. Things to try:
 
@@ -57,14 +85,10 @@ Keyword rules return the exact `ChatResponse` shape of `POST /api/v1/agent/chat`
 | "I want to talk to a human" | Escalation with a ticket number |
 | "simulate error" / "simulate slow" | The error + retry state / a 6-second pending state |
 
-## Phase 2 hand-off
+## Open points for the agent phase
 
-`src/api/agentClient.ts` is the only seam. Add an HTTP client there that POSTs to `/api/v1/agent/chat` with the customer JWT, then switch `agentClient` to it. Two backend points to settle:
-
-1. `ChatRequest` has `extra="forbid"`, so it rejects a `context` field today. Either add one, or let the backend rebuild context from the session's stored messages (it already saves them per `session_id`).
-2. History lives only in the browser today. To show it across devices, load it from `GET /agent/sessions/{id}/messages`; a "list my sessions" endpoint doesn't exist yet.
-
-3. **Typed confirmations.** `AFFIRM_RE` in `app/agent/intent.py` confirms any pending action when a message merely *starts* with yes/ok/sure/… (up to 120 characters). The UI holds casual replies to a cancellation, but a client that sends them would still cancel. Align the backend: require an explicit yes (or `confirm_action_id`) for `cancel_order`.
-4. `executed_action` is read as `{action_id, tool, ok, references}` (`_executed_out` in `app/agent/service.py`); the receipt shows `references.order_id`, `rma_number` and the refund `amount`, and an `ok: false` result as a failure.
+1. **Typed confirmations.** `AFFIRM_RE` in `app/agent/intent.py` confirms any pending action when a message merely *starts* with yes/ok/sure/… (up to 120 characters). The UI holds casual replies to a cancellation, but a client that sends them would still cancel. Align the agent: require an explicit yes (or `confirm_action_id`) for `cancel_order`.
+2. **Token streaming.** The agent returns its answer whole, so `delta` events are that answer in word chunks. When the agent streams tokens, the UI needs no change.
+3. `executed_action` is read as `{action_id, tool, ok, references}` (`_executed_out` in `app/agent/service.py`); the receipt shows `references.order_id`, `rma_number` and the refund `amount`, and an `ok: false` result as a failure.
 
 Change the brand name in `src/config.ts` (`appName`).

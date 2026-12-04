@@ -42,6 +42,15 @@ class EscalationOut(ApiModel):
     reason_code: str | None
 
 
+class ExecutedActionOut(ApiModel):
+    """What a confirmed action did: order_id, rma_number, refund_id, amount, ticket_number, status."""
+
+    action_id: str
+    tool: str
+    ok: bool
+    references: dict[str, Any]
+
+
 class ChatResponse(ApiModel):
     session_id: str
     run_id: str
@@ -52,29 +61,67 @@ class ChatResponse(ApiModel):
     kb_sources: list[KbSource]
     pending_action: PendingActionOut | None
     requires_confirmation: bool
-    executed_action: dict[str, Any] | None
+    executed_action: ExecutedActionOut | None
     escalation: EscalationOut | None
     llm_provider: str
     duration_ms: int
 
 
+class SessionCreate(ApiModel):
+    """POST /agent/sessions. The client may choose the ID (it already names the
+    conversation locally); otherwise the server generates one."""
+
+    session_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{4,100}$", examples=["conv_3f9c0d4e5a6b7c8d"])
+    customer_id: str | None = Field(
+        None, pattern=r"^C-\d{6}$", description="Required for staff; customers may omit it (taken from the token)",
+    )
+    title: str | None = Field(None, min_length=1, max_length=120)
+    channel: Literal["web_chat", "mobile_app", "sms"] = "web_chat"
+
+
 class SessionOut(ApiModel):
     session_id: str
     customer_id: str
+    title: str | None
     channel: str
     status: str
     message_count: int
     run_count: int
     pending_action: PendingActionOut | None
+    last_ticket_number: str | None
     created_at: UtcDateTime
     last_activity_at: UtcDateTime
 
 
+class SessionsDeleted(ApiModel):
+    deleted: int
+
+
+class AssistantMeta(ApiModel):
+    """Everything a chat turn returned besides its text, so a reloaded
+    conversation renders the same bylines, action cards and receipts."""
+
+    run_id: str
+    status: Literal["completed", "failed"]
+    intent: IntentOut | None
+    tools_used: list[str]
+    kb_sources: list[KbSource]
+    pending_action: PendingActionOut | None
+    requires_confirmation: bool
+    executed_action: ExecutedActionOut | None
+    escalation: EscalationOut | None
+    llm_provider: str
+    duration_ms: int
+
+
 class MessageOut(ApiModel):
-    role: str
-    content: str
+    message_id: str
+    role: Literal["user", "assistant"]
+    content: str  # PII-redacted as stored
     run_id: str | None
     created_at: UtcDateTime
+    confirm_action_id: str | None = Field(None, description="User messages: the action this message confirmed")
+    meta: AssistantMeta | None = Field(None, description="Assistant messages: the turn's response metadata")
 
 
 class RunEventOut(ApiModel):

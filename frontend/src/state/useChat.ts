@@ -1,29 +1,42 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { agentClient } from "../api/agentClient";
+import { conversationStore as store } from "../api/conversationStore";
+import { describeError } from "../api/http";
 import { config } from "../config";
 import { buildAgentContext } from "../lib/context";
 import { newConversationId, newMessageId, newTurnId } from "../lib/ids";
+import { progressLabel } from "../lib/progress";
 import { classifyReply, openActionTurn, REOPEN_PREFIX } from "../lib/status";
 import { clearState, loadState, saveState } from "../lib/storage";
+import { titleFromMessage } from "../lib/title";
+import { applyUiState, clearUiState, forgetConversation, loadActiveId, saveUiState } from "../lib/uiState";
 import { seedConversations } from "../mock/seedConversations";
 import type { ActionDecision, ContextMessage, Conversation, Turn } from "../types";
 import { chatReducer, type ChatState } from "./conversations";
 
+export type HistoryStatus = "loading" | "ready" | "error";
+
 function initialState(): ChatState {
-  return loadState() ?? { conversations: seedConversations(), activeId: null };
+  if (store.local) return loadState() ?? { conversations: seedConversations(), activeId: null };
+  // Backend mode: the list arrives from the API; reopen the conversation that was open.
+  return { conversations: [], activeId: loadActiveId() };
 }
 
 export function useChat() {
   const [state, dispatch] = useReducer(chatReducer, undefined, initialState);
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatus>(store.local ? "ready" : "loading");
   const stateRef = useRef(state);
   stateRef.current = state;
   /** In-flight requests by turn ID, so deleting a conversation can cancel them. */
   const inFlight = useRef(new Map<string, AbortController>());
+  /** Conversations whose turns are being fetched. */
+  const loading = useRef(new Set<string>());
   /** send() and decideAction() call each other; the ref breaks the cycle. */
   const decideRef = useRef<(conversationId: string, turn: Turn, decision: ActionDecision, typed?: string) => void>(() => {});
 
   useEffect(() => {
-    saveState(state.conversations, state.activeId);
+    if (store.local) saveState(state.conversations, state.activeId);
+    else saveUiState(state.conversations, state.activeId);
   }, [state]);
 
   useEffect(() => {
@@ -31,10 +44,56 @@ export function useChat() {
     return () => controllers.forEach((c) => c.abort());
   }, []);
 
+  /** Backend mode: (re)loads the history list. */
+  const refreshHistory = useCallback(async () => {
+    if (store.local) return;
+    setHistoryStatus("loading");
+    try {
+      const requestedAt = new Date().toISOString();
+      dispatch({ type: "hydrate", conversations: await store.list(), requestedAt });
+      setHistoryStatus("ready");
+    } catch {
+      setHistoryStatus("error");
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshHistory();
+  }, [refreshHistory]);
+
+  /** Fetches a listed conversation's turns the first time it is opened. */
+  const loadConversation = useCallback(async (conversationId: string) => {
+    if (store.local || loading.current.has(conversationId)) return;
+    loading.current.add(conversationId);
+    try {
+      const turns = await store.load(conversationId);
+      dispatch({ type: "loaded", conversationId, turns: applyUiState(conversationId, turns) });
+    } catch (error) {
+      dispatch({ type: "loadFailed", conversationId, error: describeError(error) });
+    } finally {
+      loading.current.delete(conversationId);
+    }
+  }, []);
+
+  const active = useMemo(
+    () => state.conversations.find((c) => c.id === state.activeId) ?? null,
+    [state.conversations, state.activeId],
+  );
+
+  useEffect(() => {
+    if (active && active.loaded === false && !active.loadError) void loadConversation(active.id);
+  }, [active, loadConversation]);
+
   const run = useCallback(async (conversationId: string, turn: Turn, context: ContextMessage[]) => {
     const controller = new AbortController();
     inFlight.current.set(turn.id, controller);
     try {
+      // The backend needs the conversation before its first question.
+      const conversation = stateRef.current.conversations.find((c) => c.id === conversationId);
+      if (!store.local && conversation?.remote !== true) {
+        await store.create(conversationId, conversation?.title ?? titleFromMessage(turn.human.content));
+        dispatch({ type: "markRemote", conversationId });
+      }
       const response = await agentClient.chat(
         {
           customer_id: config.customerId,
@@ -44,8 +103,15 @@ export function useChat() {
           channel: config.channel,
         },
         context,
+        {
+          onStart: (runId) => dispatch({ type: "runStarted", conversationId, turnId: turn.id, runId }),
+          onProgress: (step, name) =>
+            dispatch({ type: "progress", conversationId, turnId: turn.id, label: progressLabel(step, name) }),
+          onDelta: (text) => dispatch({ type: "delta", conversationId, turnId: turn.id, text }),
+        },
         controller.signal,
       );
+      if (controller.signal.aborted) return;
       if (response.status === "failed") {
         dispatch({ type: "fail", conversationId, turnId: turn.id, error: response.message || "SipGuide couldn't finish that answer." });
         return;
@@ -61,12 +127,7 @@ export function useChat() {
       });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
-      dispatch({
-        type: "fail",
-        conversationId,
-        turnId: turn.id,
-        error: error instanceof Error ? error.message : "Something went wrong.",
-      });
+      dispatch({ type: "fail", conversationId, turnId: turn.id, error: describeError(error) });
     } finally {
       inFlight.current.delete(turn.id);
     }
@@ -98,8 +159,13 @@ export function useChat() {
       const content = text.trim().slice(0, config.maxMessageLength);
       if (!content) return "ignored";
       const current = stateRef.current;
-      const conversationId = options.conversationId ?? current.activeId ?? newConversationId();
+      // The restored active ID only counts once its conversation is on screen; before the
+      // history list arrives the customer sees (and means) a new conversation.
+      const shownId = current.conversations.some((c) => c.id === current.activeId) ? current.activeId : null;
+      const conversationId = options.conversationId ?? shownId ?? newConversationId();
       const conversation = current.conversations.find((c) => c.id === conversationId);
+      // Its earlier turns are still loading: an answer now would miss them (and any open offer).
+      if (conversation?.loaded === false) return "ignored";
       if (conversation?.turns.some((t) => t.status === "pending")) {
         if (!options.interrupt) return "ignored";
         stop(conversationId);
@@ -178,22 +244,54 @@ export function useChat() {
 
   const select = useCallback((conversationId: string | null) => dispatch({ type: "select", conversationId }), []);
 
-  const remove = useCallback((conversationId: string) => {
-    const conversation = stateRef.current.conversations.find((c) => c.id === conversationId);
-    conversation?.turns.forEach((t) => inFlight.current.get(t.id)?.abort());
-    dispatch({ type: "delete", conversationId });
-  }, []);
+  /** Tries a failed conversation load again. */
+  const reload = useCallback(
+    (conversationId: string) => {
+      dispatch({ type: "loadFailed", conversationId, error: "" });
+      void loadConversation(conversationId);
+    },
+    [loadConversation],
+  );
+
+  const remove = useCallback(
+    (conversationId: string) => {
+      const conversation = stateRef.current.conversations.find((c) => c.id === conversationId);
+      conversation?.turns.forEach((t) => inFlight.current.get(t.id)?.abort());
+      dispatch({ type: "delete", conversationId });
+      if (store.local) return;
+      forgetConversation(conversationId);
+      // Not on the server yet (its first question never got through): nothing to delete there.
+      if (conversation?.remote === false) return;
+      // On failure, show the server's list again rather than pretend it's gone.
+      store.remove(conversationId).catch(() => void refreshHistory());
+    },
+    [refreshHistory],
+  );
 
   const clearAll = useCallback(() => {
     inFlight.current.forEach((c) => c.abort());
-    clearState();
     dispatch({ type: "clearAll" });
-  }, []);
+    if (store.local) {
+      clearState();
+      return;
+    }
+    clearUiState();
+    store.clear().catch(() => void refreshHistory());
+  }, [refreshHistory]);
 
-  const active = useMemo(
-    () => state.conversations.find((c) => c.id === state.activeId) ?? null,
-    [state.conversations, state.activeId],
-  );
-
-  return { conversations: state.conversations, active, send, stop, retry, decideAction, requestReopen, select, remove, clearAll };
+  return {
+    conversations: state.conversations,
+    active,
+    historyStatus,
+    refreshHistory,
+    reload,
+    send,
+    stop,
+    retry,
+    decideAction,
+    requestReopen,
+    select,
+    remove,
+    clearAll,
+  };
 }

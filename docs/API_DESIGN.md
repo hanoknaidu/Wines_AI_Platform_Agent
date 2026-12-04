@@ -143,8 +143,13 @@ The **Tool** column gives the agent tool name. Tool names follow `_KB/00_system/
 | Method | Path | Responsibility |
 |---|---|---|
 | POST | `/agent/chat` | Validate the request, resolve the customer and session, run the LangGraph workflow, return the answer and metadata |
-| GET | `/agent/sessions/{session_id}` | Session info: customer, status, message and run counts, pending action (summary only), timestamps |
-| GET | `/agent/sessions/{session_id}/messages` | Conversation history, paginated (stored PII-redacted) |
+| POST | `/agent/chat/stream` | Same request and run as `/agent/chat`, answered as Server-Sent Events (see below) |
+| GET | `/agent/sessions` | The customer's conversations, most recent activity first, paginated (staff pass `customer_id`). Each carries title, counts, pending action and latest ticket number |
+| POST | `/agent/sessions` | Start a conversation. Optional client-chosen `session_id` and `title`. `201` when created, `200` when the caller already owns that ID, `404` when someone else does or it was deleted |
+| DELETE | `/agent/sessions` | Delete all of the customer's conversations; returns `{"deleted": n}` |
+| DELETE | `/agent/sessions/{session_id}` | Delete one conversation (`204`) |
+| GET | `/agent/sessions/{session_id}` | Session info: customer, title, status, message and run counts, pending action (summary only), latest ticket, timestamps |
+| GET | `/agent/sessions/{session_id}/messages` | Conversation history, paginated (stored PII-redacted). Assistant messages carry `meta` (the turn's `ChatResponse` minus the text: intent, tools, KB sources, pending/executed action, escalation, status); user messages carry `confirm_action_id` |
 | GET | `/agent/sessions/{session_id}/traces` | Runs in this session, each with its ordered events |
 | GET | `/agent/runs/{run_id}` | Run status and metadata: intent, model, duration, token usage, error |
 | GET | `/agent/runs/{run_id}/steps` | Ordered structured events |
@@ -167,6 +172,23 @@ The **Tool** column gives the agent tool name. Tool names follow `_KB/00_system/
   "pending_action": null, "requires_confirmation": false,
   "escalation": null, "duration_ms": 412 }
 ```
+
+**Conversations (sessions).** A session is created on `POST /agent/sessions` or implicitly by the first chat message. The title comes from the request or, failing that, from the first question (greeting and trailing punctuation dropped). Delete is soft: `deleted_at` is set and the pending action is cleared, so the conversation disappears from every customer-facing route (404) and can't be chatted into or used to confirm an old offer, while its runs, traces and tool calls stay for audit.
+
+**Streaming (`POST /agent/chat/stream`, `text/event-stream`)**
+
+```text
+event: run_started   data: {"session_id": "conv_…", "run_id": "run_…"}
+event: progress      data: {"step": "tool_call", "name": "get_order_status"}     (names only)
+event: delta         data: {"text": "Your order WA-100120 "}                     (append in order)
+event: done          data: { …the full ChatResponse, same as POST /agent/chat… }
+event: error         data: {"error": {"code", "message", "retryable", "request_id"}}
+```
+
+- Authentication, rate limiting, customer mismatch and session not found/closed/deleted are checked **before** the stream opens and come back as ordinary JSON errors with their status codes. Only a failure during the run becomes an `error` event.
+- The LangGraph agent produces its answer whole, so `delta` events are the finished answer split into word chunks (`CHAT_STREAM_CHUNK_WORDS`, `CHAT_STREAM_CHUNK_DELAY_MS`). `run_started` and `progress` are live. A token-streaming agent can emit `delta`s as it generates without changing the protocol.
+- The run is a background task: if the client disconnects, it still completes and is saved.
+- `: keep-alive` comments are sent every `CHAT_STREAM_HEARTBEAT_S` seconds while the agent works. Responses send `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
 
 **Trace event types** (structured, with no chain of thought): `run_started`, `guardrail`, `intent_classified`, `confirmation_check`, `llm_call` (model, stop reason, token counts, which tools it chose), `decision`, `kb_retrieval` (query, doc IDs, scores), `tool_call` (name, status, duration), `validation`, `action_gated`, `action_executed`, `response_generated`, `error`, `run_completed`.
 

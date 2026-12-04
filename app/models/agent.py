@@ -12,7 +12,10 @@ from app.db.base import Base, BigId, JSONType, UTCDateTime, in_
 
 class AgentSession(Base):
     __tablename__ = "agent_sessions"
-    __table_args__ = (CheckConstraint(in_("status", ("active", "closed")), name="status"),)
+    __table_args__ = (
+        CheckConstraint(in_("status", ("active", "closed")), name="status"),
+        Index("ix_agent_sessions_customer_activity", "customer_number", "last_activity_at"),
+    )
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True)
     session_key: Mapped[str] = mapped_column(String(100), unique=True)  # client-visible session_id
@@ -22,8 +25,12 @@ class AgentSession(Base):
     message_count: Mapped[int] = mapped_column(Integer, default=0)
     run_count: Mapped[int] = mapped_column(Integer, default=0)
     pending_action: Mapped[dict | None] = mapped_column(JSONType)
+    title: Mapped[str | None] = mapped_column(String(120))  # PII-redacted; shown in the history list
+    last_ticket_number: Mapped[str | None] = mapped_column(String(20))  # latest escalation, for the list
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
     last_activity_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    # Soft delete: hidden from the customer, kept for run traces and audit.
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class AgentMessage(Base):

@@ -15,9 +15,23 @@ interface SidebarProps {
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
   onClearAll: () => void;
+  /** Backend mode: whether the history list has arrived. */
+  historyStatus?: "loading" | "ready" | "error";
+  onRetryHistory?: () => void;
 }
 
-export function Sidebar({ conversations, activeId, open, onClose, onNew, onSelect, onDelete, onClearAll }: SidebarProps) {
+export function Sidebar({
+  conversations,
+  activeId,
+  open,
+  onClose,
+  onNew,
+  onSelect,
+  onDelete,
+  onClearAll,
+  historyStatus = "ready",
+  onRetryHistory,
+}: SidebarProps) {
   const groups = useMemo(() => groupByRecency(conversations), [conversations]);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [confirmingClear, setConfirmingClear] = useState(false);
@@ -65,7 +79,20 @@ export function Sidebar({ conversations, activeId, open, onClose, onNew, onSelec
       </button>
 
       <nav className="history" aria-label="Past conversations">
-        {groups.length === 0 && (
+        {historyStatus === "error" && (
+          <p className="history__empty" role="alert">
+            Your past conversations couldn't be loaded.{" "}
+            <button type="button" className="text-button" onClick={onRetryHistory}>
+              Try again
+            </button>
+          </p>
+        )}
+        {historyStatus === "loading" && groups.length === 0 && (
+          <p className="history__empty" aria-live="polite">
+            Loading your conversations…
+          </p>
+        )}
+        {historyStatus === "ready" && groups.length === 0 && (
           <p className="history__empty">Your conversations will appear here, so you can pick one up again later.</p>
         )}
         {groups.map((group) => {

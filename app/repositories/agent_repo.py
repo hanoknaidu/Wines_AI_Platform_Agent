@@ -2,7 +2,9 @@
 events, tool calls). The agent layer never touches business tables."""
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from datetime import datetime
+
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import selectinload
 
 from app.models import AgentMessage, AgentRun, AgentRunEvent, AgentSession, AgentToolCall
@@ -15,6 +17,33 @@ class AgentRepository(Repository):
         if for_update and self.dialect == "postgresql":
             stmt = stmt.with_for_update()
         return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def list_sessions(self, customer_number: str, offset: int, limit: int) -> tuple[list[AgentSession], int]:
+        """A customer's live (not deleted) sessions, most recent activity first."""
+        live = (AgentSession.customer_number == customer_number, AgentSession.deleted_at.is_(None))
+        total = (await self.session.execute(select(func.count()).select_from(AgentSession).where(*live))).scalar_one()
+        stmt = (
+            select(AgentSession)
+            .where(*live)
+            .order_by(AgentSession.last_activity_at.desc(), AgentSession.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        return list((await self.session.execute(stmt)).scalars()), int(total)
+
+    async def soft_delete_sessions(self, customer_number: str, now: datetime) -> int:
+        stmt = (
+            update(AgentSession)
+            .where(AgentSession.customer_number == customer_number, AgentSession.deleted_at.is_(None))
+            .values(deleted_at=now, pending_action=None)
+        )
+        return (await self.session.execute(stmt)).rowcount or 0
+
+    async def runs_by_id(self, run_ids: set[int]) -> dict[int, AgentRun]:
+        if not run_ids:
+            return {}
+        rows = (await self.session.execute(select(AgentRun).where(AgentRun.id.in_(run_ids)))).scalars()
+        return {r.id: r for r in rows}
 
     async def recent_messages(self, session_id: int, limit: int) -> list[AgentMessage]:
         stmt = (

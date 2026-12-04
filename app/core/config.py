@@ -22,7 +22,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_json: bool = True
     api_prefix: str = "/api/v1"
-    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:5173"])
     # Seed scenarios are written relative to 2026-11-19. Freeze the clock for demos
     # and tests; leave empty in production so the real time is used.
     reference_now: datetime | None = None
@@ -71,6 +72,12 @@ class Settings(BaseSettings):
     anthropic_fallbacks_enabled: bool = True
     agent_max_iterations: int = 8
     agent_history_turns: int = 10
+
+    # --- chat streaming (POST /agent/chat/stream) ---------------------------
+    # The agent returns its answer whole, so the stream sends it in word chunks.
+    chat_stream_chunk_words: int = 4
+    chat_stream_chunk_delay_ms: int = 15  # 0 = send every chunk at once
+    chat_stream_heartbeat_s: float = 15.0
 
     # Placeholder host for signed claim-photo upload links (object storage front end)
     evidence_upload_base_url: str = "https://uploads.example.com/claims"

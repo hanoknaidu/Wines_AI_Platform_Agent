@@ -41,7 +41,8 @@ app/
   api/v1/            routers: HTTP only (customers, orders, business, agent)
   agent/             graph.py (LangGraph), service.py, intent.py, guardrails.py,
                      prompts.py, tracing.py, kb/, llm/ (Claude + rule-based), tools/
-migrations/          Alembic (0001: schema + PostgreSQL append-only triggers)
+migrations/          Alembic (0001: schema + PostgreSQL append-only triggers;
+                     0002: session title, latest ticket, soft delete)
 scripts/             initialize_db.py (SQLite reference build), load_seed.py, validate_kb.py
 tests/               unit/, api/, agent/ + the phase-2A database tests
 ```
@@ -92,7 +93,12 @@ Seed customers run `C-100001`…`C-100012`, and each one maps to a scenario in [
 
 ### Chat frontend (SipGuide AI)
 
-`frontend/` holds the customer chat UI (React + Vite + TypeScript). In Phase 1 it runs on a mock agent and doesn't call this API yet: `cd frontend && npm install && npm run dev`. See [frontend/README.md](frontend/README.md).
+`frontend/` holds the customer chat UI (React + Vite + TypeScript). It talks to this API: the history list, conversations, create and delete go through `/api/v1/agent/sessions`, and each question is streamed from `/api/v1/agent/chat/stream` (SSE). With the API running on `:8000`:
+
+```bash
+cd frontend && npm install && npm run dev     # http://localhost:5173, proxies /api to :8000
+```
+There's no sign-in yet: in dev the UI gets a token for seed customer `C-100005` from `/auth/dev-token`. `VITE_USE_MOCK=true npm run dev` runs it on the Phase 1 mock agent with no backend. See [frontend/README.md](frontend/README.md).
 
 ## Tests
 
@@ -124,6 +130,8 @@ Everything is in [.env.example](.env.example). The important ones:
 | `ANTHROPIC_API_KEY` | empty | Enables Claude; without it the rule-based planner runs |
 | `ANTHROPIC_MODEL` / `ANTHROPIC_EFFORT` | `claude-opus-5-5` / `medium` | |
 | `TOOL_API_BASE_URL` | empty | Empty = in-process; set it to split the tiers |
+| `CORS_ORIGINS` | `localhost:3000`, `localhost:5173` | Origins allowed to call the API from a browser (the Vite dev proxy doesn't need it) |
+| `CHAT_STREAM_CHUNK_WORDS` / `CHAT_STREAM_CHUNK_DELAY_MS` | `4` / `15` | How `/agent/chat/stream` splits the finished answer into `delta` events |
 | `RATE_LIMIT_BACKEND` | `memory` | Use `redis` with more than one replica |
 
 ## Production notes

@@ -115,7 +115,13 @@ export function TurnView({
       <div className="message message--ai">
         <p className="sr-only">SipGuide replied:</p>
 
-        {turn.status === "pending" && (
+        {turn.status === "pending" && turn.draft && (
+          <div className="answer answer--streaming" aria-hidden>
+            <RichText text={turn.draft} />
+          </div>
+        )}
+
+        {turn.status === "pending" && !turn.draft && (
           <div className="thinking">
             <span className="thinking__dots" aria-hidden>
               <span />
@@ -123,7 +129,11 @@ export function TurnView({
               <span />
             </span>
             <span className="thinking__label">
-              {slow ? "Still checking. This is taking longer than usual…" : "Checking your account and our guides…"}
+              {slow
+                ? `${turn.progress ?? "Still checking"}. This is taking longer than usual…`
+                : turn.progress
+                  ? `${turn.progress}…`
+                  : "Checking your account and our guides…"}
             </span>
           </div>
         )}
