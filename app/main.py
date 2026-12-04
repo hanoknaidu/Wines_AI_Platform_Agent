@@ -20,7 +20,8 @@ Agentic customer-support backend for a licensed NJ + NY wine retailer.
 
 * **Tool APIs** (customers, orders, refunds/returns, catalog, shipping, stores, support): typed business
   endpoints the AI agent calls as tools, with ownership checks, idempotent writes and audit logging.
-* **Agentic APIs** (`/agent/*`): chat with the LangGraph agent and inspect sessions, runs, steps and tool calls.
+* **Agentic APIs** (`/agent/*`): chat with the LangGraph agent (JSON or streamed as SSE), manage the
+  customer's conversations (sessions: list, create, read messages, delete), and inspect runs, steps and tool calls.
 
 Authenticate with `Authorization: Bearer <JWT>` (locally: `POST /api/v1/auth/dev-token`).
 Money values are decimal strings in USD; IDs are public business keys (C-100001, WA-100101).
@@ -45,7 +46,7 @@ def create_app(settings: Settings | None = None, *, container: Container | None 
     if container is not None:  # tests inject a pre-built container
         app.state.container = container
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=False,
-                       allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type",
+                       allow_methods=["GET", "POST", "DELETE"], allow_headers=["Authorization", "Content-Type",
                                                                      "Idempotency-Key", "X-Request-ID"],
                        expose_headers=["X-Request-ID", "Idempotent-Replayed", "Retry-After"])
     app.add_middleware(RequestContextMiddleware)

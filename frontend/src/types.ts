@@ -71,6 +71,45 @@ export interface ChatResponse {
   duration_ms: number;
 }
 
+/** GET/POST /api/v1/agent/sessions: one conversation as the backend stores it. */
+export interface SessionOut {
+  session_id: string;
+  customer_id: string;
+  title: string | null;
+  channel: string;
+  status: string;
+  message_count: number;
+  run_count: number;
+  pending_action: PendingActionOut | null;
+  last_ticket_number: string | null;
+  created_at: string;
+  last_activity_at: string;
+}
+
+/** GET /api/v1/agent/sessions/{id}/messages item. `meta` is set on assistant messages. */
+export interface MessageOut {
+  message_id: string;
+  role: "user" | "assistant";
+  content: string;
+  run_id: string | null;
+  created_at: string;
+  confirm_action_id: string | null;
+  meta: AgentMeta | null;
+}
+
+export interface Page<T> {
+  items: T[];
+  page: number;
+  page_size: number;
+  total: number;
+  has_more: boolean;
+}
+
+/** The error envelope every API error uses (app/core/errors.py). */
+export interface ErrorEnvelope {
+  error: { code: string; message: string; retryable: boolean; request_id?: string | null; details?: Record<string, unknown> };
+}
+
 /** One prior message, in order, handed to the agent as conversation context. */
 export interface ContextMessage {
   message_id: string;
@@ -100,7 +139,14 @@ export type TurnStatus = "pending" | "complete" | "error";
 export type ActionDecision = "confirmed" | "declined";
 
 export interface Turn {
+  /** turn_<hex> while new; the backend run_id once the conversation is loaded from the server. */
   id: string;
+  /** The backend run that answered this turn (known once the stream starts). */
+  runId?: string;
+  /** The answer so far, while it streams in. */
+  draft?: string;
+  /** What the agent is doing right now ("Looking up your order"), while pending. */
+  progress?: string;
   human: Message;
   ai: Message | null;
   status: TurnStatus;
@@ -115,10 +161,24 @@ export interface Turn {
   actionDecision?: ActionDecision;
 }
 
+/** What the history list knows about a conversation before its messages are loaded. */
+export interface ConversationSummary {
+  pendingAction: PendingActionOut | null;
+  ticket: string | null;
+  messageCount: number;
+}
+
 export interface Conversation {
   id: string;
   title: string;
   createdAt: string;
   updatedAt: string;
   turns: Turn[];
+  /** false = only the summary came from the server; the turns load when it is opened. Absent = loaded. */
+  loaded?: boolean;
+  /** Set while (or after) loading the turns failed. */
+  loadError?: string;
+  /** true once the backend has the conversation (created or listed). */
+  remote?: boolean;
+  summary?: ConversationSummary;
 }

@@ -7,6 +7,7 @@ run ends."""
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -64,6 +65,9 @@ class RunRecorder:
     tools_used: list[str] = field(default_factory=list)
     kb_sources: list[dict] = field(default_factory=list)
     model: str | None = None
+    # Optional live observer (the SSE stream): gets (event_type, name) only, never
+    # payloads or arguments. It must not raise or block; failures are ignored.
+    listener: Callable[[str, str | None], None] | None = None
     _seq: int = 0
     _t0: float = field(default_factory=time.perf_counter)
 
@@ -77,6 +81,15 @@ class RunRecorder:
                     redact_mapping(payload) if payload else None, self.clock.now(), duration_ms)
         self.events.append(ev)
         log.info("agent_event", run_id=self.run_key, seq=ev.seq, event_type=event_type, name=name, status=status)
+        self._notify(event_type, name)
+
+    def _notify(self, event_type: str, name: str | None) -> None:
+        if self.listener is None:
+            return
+        try:
+            self.listener(event_type, name)
+        except Exception:  # an observer must never break the run
+            log.warning("agent_event_listener_failed", run_id=self.run_key, event_type=event_type)
 
     def tool_call(self, *, tool_call_id: str, tool_name: str, category: str, arguments: dict | None,
                   http_method: str | None, http_path: str | None, status_code: int | None, outcome: str,
@@ -94,6 +107,7 @@ class RunRecorder:
                                   f"{http_method or 'KB'} {http_path or ''} -> {status_code or outcome}".strip(),
                                   {"outcome": outcome, "error_code": error_code, "attempts": attempts},
                                   self.clock.now(), duration_ms))
+        self._notify("tool_call", tool_name)
 
     def llm_usage(self, model: str, input_tokens: int, output_tokens: int) -> None:
         self.llm_calls += 1

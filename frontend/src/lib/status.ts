@@ -209,6 +209,11 @@ export function conversationTickets(conversation: Conversation): TicketInfo[] {
 }
 
 export function conversationStatus(conversation: Conversation, now: number = Date.now()) {
+  // Listed from the server but not opened yet: the summary has what the list needs.
+  if (conversation.loaded === false && conversation.summary) {
+    const offer = conversation.summary.pendingAction;
+    return { needsYou: offer !== null && Date.parse(offer.expires_at) > now, ticket: conversation.summary.ticket };
+  }
   let ticket: string | null = null;
   for (const t of conversation.turns) ticket = t.ai?.meta?.escalation?.ticket_number ?? ticket;
   return { needsYou: openActionTurn(conversation, now) !== null, ticket };

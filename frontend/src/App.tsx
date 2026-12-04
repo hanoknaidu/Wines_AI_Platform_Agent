@@ -28,7 +28,9 @@ export default function App() {
   /** Set when a starter is picked without a fine pointer: focus the new exchange once it renders. */
   const focusNewTurn = useRef(false);
 
-  const busy = active?.turns.some((t) => t.status === "pending") ?? false;
+  /** Listed from the server, turns not fetched yet. */
+  const loadingTurns = active?.loaded === false;
+  const busy = loadingTurns || (active?.turns.some((t) => t.status === "pending") ?? false);
   const lastTurn = active?.turns[active.turns.length - 1];
   const offerOpen = openActionTurn(active) !== null;
   const tickets = active ? conversationTickets(active) : [];
@@ -40,6 +42,16 @@ export default function App() {
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     transcriptEnd.current?.scrollIntoView({ block: "end", behavior: reduce ? "auto" : "smooth" });
   }, [active?.id, active?.turns.length, lastTurn?.status]);
+
+  // Follow a streaming answer, unless the customer has scrolled up to read.
+  const draftLength = lastTurn?.draft?.length ?? 0;
+  useEffect(() => {
+    const end = transcriptEnd.current;
+    const scroller = end?.closest(".chat__scroll");
+    if (!end || !scroller || draftLength === 0) return;
+    const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
+    if (nearBottom) end.scrollIntoView({ block: "end", behavior: "auto" });
+  }, [draftLength]);
 
   // One polite announcement per change to the newest turn. Switching conversations stays silent.
   useEffect(() => {
@@ -139,6 +151,8 @@ export default function App() {
         onSelect={open}
         onDelete={chat.remove}
         onClearAll={chat.clearAll}
+        historyStatus={chat.historyStatus}
+        onRetryHistory={() => void chat.refreshHistory()}
       />
       <div className="scrim" data-open={sidebarOpen} onClick={closeSidebar} aria-hidden />
 
@@ -167,6 +181,21 @@ export default function App() {
         <div className="chat__scroll">
           {active ? (
             <section className="transcript" aria-label={`Conversation: ${active.title}`}>
+              {loadingTurns &&
+                (active.loadError ? (
+                  <div className="turn-error" role="alert">
+                    <p className="turn-error__text">
+                      <strong>This conversation couldn't be loaded.</strong> {active.loadError}
+                    </p>
+                    <button type="button" className="text-button" onClick={() => chat.reload(active.id)}>
+                      Try again
+                    </button>
+                  </div>
+                ) : (
+                  <div className="thinking" aria-live="polite">
+                    <span className="thinking__label">Loading this conversation…</span>
+                  </div>
+                ))}
               {active.turns.map((turn, i) => (
                 <TurnView
                   key={turn.id}
