@@ -23,6 +23,8 @@ from app.schemas.order import (
 )
 from app.schemas.refund import (
     ClaimReason,
+    ClaimRequest,
+    ClaimResult,
     EligibilityResult,
     EvidenceUploadLink,
     RefundOut,
@@ -36,7 +38,7 @@ from app.services.cancellation_service import CancellationService
 from app.services.context import ServiceContext
 from app.services.idempotency import run_idempotent, validate_key
 from app.services.order_service import OrderService
-from app.services.refund_service import RefundService, ReturnService
+from app.services.refund_service import ClaimService, RefundService, ReturnService
 
 router = APIRouter(tags=["Tool APIs: Orders, Refunds & Returns"], responses=ERROR_RESPONSES)
 OrderId = Annotated[OrderNumber, Path(description="Public order number, e.g. WA-100101")]
@@ -145,6 +147,22 @@ async def create_return(
     status, payload, replayed = await run_idempotent(
         ctx, key, "POST", request.url.path, body.model_dump(mode="json"),
         lambda: ReturnService(ctx).create_return(order_id, body, key),
+    )
+    return _replay_response(status, payload, replayed)
+
+
+@router.post("/orders/{order_id}/claims", response_model=ClaimResult, status_code=201, operation_id="submit_claim",
+             responses={200: {"model": ClaimResult, "description": "An open claim was reused"},
+                        202: {"model": ClaimResult, "description": "Queued for human approval, or refused"}},
+             summary="File a claim; the server decides refund or return (idempotent; requires confirmation)")
+async def submit_claim(
+    order_id: OrderId, body: ClaimRequest, request: Request, idempotency_key: IdemKey = None,
+    ctx: ServiceContext = Depends(get_ctx), container: Container = Depends(get_container),
+):
+    key = validate_key(idempotency_key)
+    status, payload, replayed = await run_idempotent(
+        ctx, key, "POST", request.url.path, body.model_dump(mode="json"),
+        lambda: ClaimService(ctx, container.gateway).submit(order_id, body, key),
     )
     return _replay_response(status, payload, replayed)
 

@@ -22,6 +22,7 @@ COPY alembic.ini ./
 COPY scripts ./scripts
 COPY _KB ./_KB
 COPY _DB ./_DB
+RUN mkdir -p /srv/var && chown app:app /srv/var   # decision_log.md
 USER app
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \

@@ -59,6 +59,10 @@ HOLD_CATEGORY = {
 }
 
 
+def _last_updated(order: Order):
+    return order.status_history[-1].changed_at if order.status_history else order.updated_at
+
+
 def _addr(order: Order, mask: bool) -> OrderAddressOut | None:
     a = order.address("shipping")
     if a is None:
@@ -125,11 +129,14 @@ class OrderService:
         facts = compute_facts(o)
         return OrderDetail(
             order_id=o.order_number, customer_id=o.customer.customer_number, status=o.status,
-            payment_status=o.payment_status, hold_reason_category=HOLD_CATEGORY.get(o.hold_reason or ""),
+            status_description=STATUS_DESCRIPTIONS.get(o.status, o.status), payment_status=o.payment_status,
+            hold_reason_category=HOLD_CATEGORY.get(o.hold_reason or ""),
             fulfillment_type=o.fulfillment_type, store_code=o.store.store_code, state_code=o.store.state_code,
             placed_at=o.placed_at, delivered_at=facts.delivered_at, cancelled_at=o.cancelled_at,
             cancel_reason=o.cancel_reason, delivery_window_start=o.delivery_window_start,
-            delivery_window_end=o.delivery_window_end, substitution_preference=o.substitution_preference,
+            delivery_window_end=o.delivery_window_end, eta_window_start=o.delivery_window_start,
+            eta_window_end=o.delivery_window_end, last_updated_at=_last_updated(o),
+            substitution_preference=o.substitution_preference,
             is_gift=o.is_gift, shipping_address=_addr(o, self._mask),
             pickup_location=o.store.name if o.fulfillment_type == "pickup" else None,
             totals=OrderTotals(
@@ -148,7 +155,7 @@ class OrderService:
 
     async def status(self, order_number: str) -> OrderStatusOut:
         o = await self.ctx.owned_order(order_number)
-        last = o.status_history[-1].changed_at if o.status_history else o.updated_at
+        last = _last_updated(o)
         return OrderStatusOut(
             order_id=o.order_number, status=o.status, status_description=STATUS_DESCRIPTIONS.get(o.status, o.status),
             payment_status=o.payment_status, hold_reason_category=HOLD_CATEGORY.get(o.hold_reason or ""),

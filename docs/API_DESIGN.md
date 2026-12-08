@@ -187,7 +187,7 @@ event: error         data: {"error": {"code", "message", "retryable", "request_i
 
 - Authentication, rate limiting, customer mismatch and session not found/closed/deleted are checked **before** the stream opens and come back as ordinary JSON errors with their status codes. Only a failure during the run becomes an `error` event.
 - The LangGraph agent produces its answer whole, so `delta` events are the finished answer split into word chunks (`CHAT_STREAM_CHUNK_WORDS`, `CHAT_STREAM_CHUNK_DELAY_MS`). `run_started` and `progress` are live. A token-streaming agent can emit `delta`s as it generates without changing the protocol.
-- The run is a background task: if the client disconnects, it still completes and is saved.
+- The run is a background task: if the client disconnects before the answer, it stops at its next safe point and is saved as `cancelled`; a confirmed write still completes.
 - `: keep-alive` comments are sent every `CHAT_STREAM_HEARTBEAT_S` seconds while the agent works. Responses send `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
 
 **Trace event types** (structured, with no chain of thought): `run_started`, `guardrail`, `intent_classified`, `confirmation_check`, `llm_call` (model, stop reason, token counts, which tools it chose), `decision`, `kb_retrieval` (query, doc IDs, scores), `tool_call` (name, status, duration), `validation`, `action_gated`, `action_executed`, `response_generated`, `error`, `run_completed`.

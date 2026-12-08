@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, BigId, JSONType, UTCDateTime, in_
@@ -31,6 +31,12 @@ class AgentSession(Base):
     last_activity_at: Mapped[datetime] = mapped_column(UTCDateTime)
     # Soft delete: hidden from the customer, kept for run traces and audit.
     deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Compress framework, trigger 1 (AGENT_HARNESS_PLAN §10.1): rolling summary of the turns
+    # before the verbatim window, up to and including message `summary_through_message_id`.
+    history_summary: Mapped[str | None] = mapped_column(Text)
+    summary_through_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    # Compliance flags raised in this conversation; never left to a summary (§9).
+    compliance_flags: Mapped[list | None] = mapped_column(JSONType)
 
 
 class AgentMessage(Base):
@@ -49,7 +55,7 @@ class AgentMessage(Base):
 class AgentRun(Base):
     __tablename__ = "agent_runs"
     __table_args__ = (
-        CheckConstraint(in_("status", ("running", "completed", "failed")), name="status"),
+        CheckConstraint(in_("status", ("running", "completed", "failed", "cancelled")), name="status"),
         Index("ix_agent_runs_session", "session_id", "id"),
     )
 

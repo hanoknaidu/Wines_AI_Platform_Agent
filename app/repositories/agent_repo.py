@@ -54,6 +54,19 @@ class AgentRepository(Repository):
         )
         return list(reversed(list((await self.session.execute(stmt)).scalars())))
 
+    async def messages_after(self, session_id: int, after_id: int | None, limit: int) -> list[AgentMessage]:
+        """The latest ``limit`` messages not yet folded into the stored summary, oldest first."""
+        stmt = select(AgentMessage).where(AgentMessage.session_id == session_id)
+        if after_id is not None:
+            stmt = stmt.where(AgentMessage.id > after_id)
+        stmt = stmt.order_by(AgentMessage.id.desc()).limit(limit)
+        return list(reversed(list((await self.session.execute(stmt)).scalars())))
+
+    async def count_runs_since(self, customer_number: str, since: datetime) -> int:
+        stmt = select(func.count()).select_from(AgentRun).where(
+            AgentRun.customer_number == customer_number, AgentRun.started_at >= since)
+        return int((await self.session.execute(stmt)).scalar_one())
+
     async def list_messages(self, session_id: int, offset: int, limit: int) -> tuple[list[AgentMessage], int]:
         total = (
             await self.session.execute(select(func.count()).where(AgentMessage.session_id == session_id))

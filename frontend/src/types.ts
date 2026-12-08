@@ -58,7 +58,7 @@ export interface ChatRequest {
 export interface ChatResponse {
   session_id: string;
   run_id: string;
-  status: "completed" | "failed";
+  status: "completed" | "failed" | "cancelled";
   message: string;
   intent: IntentOut | null;
   tools_used: string[];

@@ -162,3 +162,42 @@ class EvidenceUploadLink(ApiModel):
     upload_link: str
     expires_at: UtcDateTime
     instructions: str
+
+
+# Reasons a customer can file a claim for. Late delivery is not a claim: eligibility
+# explains it and a ticket follows (A-61).
+ClaimReasonIn = Literal[
+    "damaged_in_transit", "broken_on_arrival", "corked_or_flawed", "leaking",
+    "wrong_item", "missing_item", "change_of_mind",
+]
+
+
+class ClaimRequest(ApiModel):
+    """One claim; the server decides whether it becomes a direct refund or a return (RMA)."""
+
+    reason_code: ClaimReasonIn
+    items: list[LineSelection] | None = Field(
+        None, max_length=50, description="Affected lines; omit for every eligible unit"
+    )
+    remedy: Literal["refund_original_payment", "store_credit", "replacement", "redelivery"] = "refund_original_payment"
+    item_condition: Literal["unopened", "opened", "broken", "defective", "not_received"] | None = None
+    customer_notes: str | None = Field(None, max_length=1000)
+    confirmed_by_customer: bool
+
+    @model_validator(mode="after")
+    def _unique_lines(self):
+        if self.items and len({i.line_number for i in self.items}) != len(self.items):
+            raise ValueError("each line_number may appear once")
+        return self
+
+
+class ClaimResult(ApiModel):
+    order_id: str
+    route: Literal["refund", "return", "refused"]
+    route_reason: str
+    refund: RefundResult | None = None
+    rma: ReturnCreated | None = None
+    reused_rma: bool = False
+    evidence_upload: EvidenceUploadLink | None = None
+    ticket_number: str | None = None
+    message: str

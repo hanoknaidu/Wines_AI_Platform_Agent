@@ -204,7 +204,7 @@ class TestChatStream:
         done = events[-1][1]
         assert started == {"session_id": "conv_stream", "run_id": done["run_id"]}
         assert "".join(d["text"] for e, d in events if e == "delta") == done["message"]
-        assert {d["name"] for e, d in events if e == "progress"} >= {"list_customer_orders", "get_order_status"}
+        assert {d["name"] for e, d in events if e == "progress"} >= {"list_customer_orders", "get_order"}
         # Progress carries names only: no arguments, payloads or IDs.
         assert all(set(d) == {"step", "name"} for e, d in events if e == "progress")
 
@@ -255,7 +255,7 @@ class TestChatStream:
         assert name == "error" and data["error"]["code"] == "INTERNAL_ERROR" and data["error"]["retryable"] is True
         assert "database" not in r.text  # internals never reach the client
 
-    async def test_run_finishes_after_the_client_disconnects(self, container, auth):
+    async def test_disconnect_before_the_answer_records_a_cancelled_run(self, container, auth):
         principal = container.tokens.verify(auth("C-100009")["Authorization"].split()[1])
         req = ChatRequest(customer_id="C-100009", session_id="conv_bye", message="Please cancel my order WA-100109")
         gen = sse.stream_chat(container.agent, container.settings, principal, req)
@@ -264,10 +264,25 @@ class TestChatStream:
         await asyncio.gather(*sse._RUNS)
         async with container.session_factory() as db:
             run = (await db.execute(AgentRun.__table__.select())).first()
-            assert run.status == "completed"
+            assert run.status == "cancelled" and run.completed_at is not None
             session = (await db.execute(AgentSession.__table__.select()
                                         .where(AgentSession.session_key == "conv_bye"))).first()
-            assert session.pending_action is not None and session.message_count == 2
+            # F-1: the proposal was never shown to the customer, so it is discarded
+            assert session.pending_action is None and session.message_count == 2
+
+    async def test_disconnect_never_cuts_off_a_confirmed_action(self, client, container, auth):
+        h = auth("C-100009")
+        body = {"customer_id": "C-100009", "session_id": "conv_yes"}
+        first = (await client.post("/api/v1/agent/chat", headers=h,
+                                   json={**body, "message": "Please cancel my order WA-100109"})).json()
+        assert first["pending_action"]["tool"] == "cancel_order"
+        principal = container.tokens.verify(h["Authorization"].split()[1])
+        gen = sse.stream_chat(container.agent, container.settings, principal, ChatRequest(**body, message="yes"))
+        await gen.__anext__()
+        await gen.aclose()
+        await asyncio.gather(*sse._RUNS)
+        status = (await client.get("/api/v1/orders/WA-100109/status", headers=h)).json()
+        assert status["status"] == "cancelled"  # the confirmed write completed
 
 
 class TestChunking:

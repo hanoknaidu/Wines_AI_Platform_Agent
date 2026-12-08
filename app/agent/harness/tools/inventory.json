@@ -1,0 +1,517 @@
+[
+ {
+  "name": "search_kb",
+  "description": "Retrieve store policy and wine knowledge. Use before stating any policy (returns, delivery, pricing, promotions, account, compliance) and for wine education. Not for live data such as prices, stock or order status.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "The question, in full and in plain language"
+    },
+    "category": {
+     "type": "string",
+     "enum": [
+      "taste",
+      "region",
+      "brand",
+      "sparkling",
+      "low-calorie",
+      "organic",
+      "non-alcoholic",
+      "pricing",
+      "stock",
+      "discounts",
+      "orders",
+      "returns",
+      "account",
+      "general"
+     ],
+     "description": "Optional filter; omit if unsure"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "list_customer_orders",
+  "description": "List the customer's orders, newest first: number, status, total, dates. Use when the order number is not known.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "status": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Optional order statuses"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "1 to 20, default 5"
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_order",
+  "description": "One order: status and its meaning, ETA, items, totals, delivery details. Use for any order question. Add include only for what is needed: tracking (shipped orders), claims (existing refunds and returns), payment (charges and cards).",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "order_id": {
+     "type": "string",
+     "description": "Order number, format WA-100101"
+    },
+    "include": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "tracking",
+       "claims",
+       "payment"
+      ]
+     }
+    }
+   },
+   "required": [
+    "order_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "check_eligibility",
+  "description": "Policy decision on a refund, return or cancellation: allowed or not, reasons, window, amount, approval needs. Changes nothing. Call before discussing the outcome or calling submit_claim or cancel_order.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "order_id": {
+     "type": "string",
+     "description": "Order number, format WA-100101"
+    },
+    "action": {
+     "type": "string",
+     "enum": [
+      "refund",
+      "return",
+      "cancel"
+     ]
+    },
+    "reason_code": {
+     "type": "string",
+     "enum": [
+      "damaged_in_transit",
+      "broken_on_arrival",
+      "corked_or_flawed",
+      "leaking",
+      "wrong_item",
+      "missing_item",
+      "change_of_mind",
+      "late_delivery"
+     ],
+     "description": "What went wrong, for refund or return; omit to see all options"
+    }
+   },
+   "required": [
+    "order_id",
+    "action"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "submit_claim",
+  "description": "Propose a refund or return claim. Only after check_eligibility permits it and the customer asks to proceed. Requires confirmation; nothing happens until the customer confirms. The server decides refund or return, computes the amount, and returns a photo upload link when evidence is needed.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "order_id": {
+     "type": "string",
+     "description": "Order number, format WA-100101"
+    },
+    "reason_code": {
+     "type": "string",
+     "enum": [
+      "damaged_in_transit",
+      "broken_on_arrival",
+      "corked_or_flawed",
+      "leaking",
+      "wrong_item",
+      "missing_item",
+      "change_of_mind"
+     ]
+    },
+    "items": {
+     "type": "array",
+     "description": "Affected lines; omit for all eligible units",
+     "items": {
+      "type": "object",
+      "properties": {
+       "line_number": {
+        "type": "integer"
+       },
+       "quantity": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "line_number",
+       "quantity"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "remedy": {
+     "type": "string",
+     "enum": [
+      "refund_original_payment",
+      "store_credit",
+      "replacement",
+      "redelivery"
+     ],
+     "description": "Default refund_original_payment"
+    },
+    "item_condition": {
+     "type": "string",
+     "enum": [
+      "unopened",
+      "opened",
+      "broken",
+      "defective",
+      "not_received"
+     ],
+     "description": "As stated by the customer"
+    },
+    "customer_notes": {
+     "type": "string",
+     "description": "Short description in the customer's words"
+    }
+   },
+   "required": [
+    "order_id",
+    "reason_code"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "cancel_order",
+  "description": "Propose cancelling a whole order. Only after check_eligibility(action=cancel) permits it and the customer asks to cancel. Requires confirmation; nothing happens until the customer confirms.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "order_id": {
+     "type": "string",
+     "description": "Order number, format WA-100101"
+    }
+   },
+   "required": [
+    "order_id"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "search_products",
+  "description": "Search the catalog with live price and availability. Use for recommendations and for whether we carry or stock a wine. location is required with price_min, price_max or in_stock_only.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Name, style or keyword"
+    },
+    "color": {
+     "type": "string",
+     "enum": [
+      "red",
+      "white",
+      "rose",
+      "orange"
+     ]
+    },
+    "wine_type": {
+     "type": "string",
+     "enum": [
+      "still",
+      "sparkling",
+      "fortified",
+      "dessert"
+     ]
+    },
+    "sweetness": {
+     "type": "string",
+     "enum": [
+      "dry",
+      "off_dry",
+      "medium_sweet",
+      "sweet"
+     ]
+    },
+    "body": {
+     "type": "string",
+     "enum": [
+      "light",
+      "medium",
+      "full"
+     ]
+    },
+    "country": {
+     "type": "string",
+     "description": "Country"
+    },
+    "region": {
+     "type": "string",
+     "description": "Region"
+    },
+    "grape": {
+     "type": "string",
+     "description": "Grape"
+    },
+    "brand": {
+     "type": "string",
+     "description": "Producer"
+    },
+    "certification": {
+     "type": "string",
+     "description": "For example usda_organic, vegan, kosher"
+    },
+    "is_non_alcoholic": {
+     "type": "boolean"
+    },
+    "location": {
+     "type": "string",
+     "enum": [
+      "NJ",
+      "NY"
+     ],
+     "description": "State of the fulfilling store"
+    },
+    "price_min": {
+     "type": "string",
+     "description": "USD, for example 20"
+    },
+    "price_max": {
+     "type": "string",
+     "description": "USD, for example 30"
+    },
+    "in_stock_only": {
+     "type": "boolean"
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_product_details",
+  "description": "Full record for one product: tasting notes, grapes, ABV, nutrition, certifications, scores, and price and stock per store.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "sku": {
+     "type": "string",
+     "description": "SKU from search_products or an order"
+    }
+   },
+   "required": [
+    "sku"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "create_support_ticket",
+  "description": "Hand an issue to the support team. Use for escalations and anything outside your authority. Returns the ticket number and response due time.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "category": {
+     "type": "string",
+     "enum": [
+      "order_status",
+      "delivery_issue",
+      "pickup_issue",
+      "damaged_item",
+      "flawed_wine",
+      "wrong_or_missing_item",
+      "return_request",
+      "refund_status",
+      "pricing_dispute",
+      "price_match",
+      "promo_code",
+      "loyalty",
+      "account_access",
+      "age_verification",
+      "privacy_request",
+      "payment_issue",
+      "product_question",
+      "product_request",
+      "bulk_or_event_order",
+      "complaint",
+      "compliance",
+      "fraud",
+      "general"
+     ]
+    },
+    "priority": {
+     "type": "string",
+     "enum": [
+      "P1",
+      "P2",
+      "P3"
+     ]
+    },
+    "reason_code": {
+     "type": "string",
+     "enum": [
+      "handoff_compliance_incident",
+      "underage_risk",
+      "legal_matter",
+      "safety_crisis",
+      "fraud_signal",
+      "account_takeover",
+      "refund_over_limit",
+      "claim_review",
+      "policy_exception_request",
+      "price_match",
+      "pricing_dispute",
+      "fulfillment_delay",
+      "bulk_order",
+      "account_recovery",
+      "privacy_request",
+      "id_verification_failure",
+      "pre_arrival_issue",
+      "product_request",
+      "conduct_complaint",
+      "kb_gap",
+      "customer_requested_human",
+      "tool_failure",
+      "refund_trace",
+      "age_data_anomaly",
+      "compliance_order_review",
+      "marketing_consent_issue",
+      "claim_dispute",
+      "product_quality",
+      "security_incident",
+      "order_review",
+      "chargeback_open",
+      "promo_config_error",
+      "business_sales",
+      "delivered_not_received",
+      "policy_violation",
+      "collectible_dispute",
+      "authenticity_concern",
+      "vendor_inquiry",
+      "media_inquiry"
+     ],
+     "description": "Escalation reason; required for P1"
+    },
+    "subject": {
+     "type": "string",
+     "description": "Short title"
+    },
+    "summary": {
+     "type": "string",
+     "description": "Request, what was checked, what was done, why escalated"
+    },
+    "order_id": {
+     "type": "string",
+     "description": "Order number, format WA-100101"
+    },
+    "customer_sentiment": {
+     "type": "string",
+     "enum": [
+      "positive",
+      "neutral",
+      "frustrated",
+      "angry"
+     ]
+    }
+   },
+   "required": [
+    "category",
+    "priority",
+    "subject",
+    "summary"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_account",
+  "description": "Loyalty points, tier and rewards, store credit, saved cards (last four digits), age-verification status, home store.",
+  "parameters": {
+   "type": "object",
+   "properties": {},
+   "required": [],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_support_tickets",
+  "description": "The customer's support tickets, or one ticket with its public messages when a number is given.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "ticket_number": {
+     "type": "string",
+     "description": "Format TKT-500001"
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_delivery_estimate",
+  "description": "Pickup, delivery and shipping options, fees and timing for a ZIP code.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "postal_code": {
+     "type": "string",
+     "description": "5-digit ZIP"
+    },
+    "bottles": {
+     "type": "integer",
+     "description": "1 to 120, default 1"
+    },
+    "subtotal": {
+     "type": "string",
+     "description": "USD product subtotal after discounts"
+    }
+   },
+   "required": [
+    "postal_code"
+   ],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "get_store_info",
+  "description": "Store address, phone, weekly hours and upcoming holiday hours.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "store_code": {
+     "type": "string",
+     "enum": [
+      "NJ-HOB",
+      "NY-CHE"
+     ],
+     "description": "Omit for both stores"
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  }
+ }
+]

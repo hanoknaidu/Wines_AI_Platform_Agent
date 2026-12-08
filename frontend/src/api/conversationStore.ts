@@ -45,6 +45,7 @@ export function sessionToConversation(s: SessionOut): Conversation {
  * Stored messages → turns. A user message opens a turn; the assistant message
  * from the same run answers it. A run that failed comes back as an error turn,
  * and a question with no saved answer (the run never finished) as an error too.
+ * A run cancelled because the customer pressed Stop comes back as a stopped turn.
  */
 export function messagesToTurns(messages: MessageOut[]): Turn[] {
   const turns: Turn[] = [];
@@ -65,6 +66,12 @@ export function messagesToTurns(messages: MessageOut[]): Turn[] {
     if (!turn) continue;
     if (m.meta?.status === "failed") {
       turn.error = m.content;
+      continue;
+    }
+    if (m.meta?.status === "cancelled") {
+      turn.status = "error";
+      turn.error = "You stopped this answer.";
+      turn.stopped = true;
       continue;
     }
     turn.ai = { id: m.message_id, role: "ai", content: m.content, createdAt: m.created_at, meta: m.meta ?? undefined };

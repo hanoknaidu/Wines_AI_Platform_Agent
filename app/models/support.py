@@ -20,6 +20,15 @@ TICKET_REASON_CODES = (
     "pricing_dispute", "fulfillment_delay", "bulk_order", "account_recovery", "privacy_request",
     "id_verification_failure", "pre_arrival_issue", "product_request", "conduct_complaint", "kb_gap",
     "customer_requested_human", "tool_failure", "refund_trace",
+    # Escalation-matrix codes added 2026-12-04 (B-4); see migration 0003.
+    "age_data_anomaly", "compliance_order_review",
+    "marketing_consent_issue", "claim_dispute",
+    "product_quality", "security_incident",
+    "order_review", "chargeback_open",
+    "promo_config_error", "business_sales",
+    "delivered_not_received", "policy_violation",
+    "collectible_dispute", "authenticity_concern",
+    "vendor_inquiry", "media_inquiry",
 )
 TICKET_STATUSES = ("new", "open", "pending_customer", "pending_internal", "escalated", "resolved", "closed")
 

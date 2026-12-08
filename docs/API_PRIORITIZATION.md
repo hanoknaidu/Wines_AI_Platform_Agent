@@ -150,5 +150,5 @@ Until these exist, the agent answers from the KB and opens a ticket.
 ## 7. Notes for the next phase
 
 - The KB names tools in its workflows. When the tool set changes, update `_KB/00_system/tool-reference.md` (KB-SYS-004) and the `Tools` column of `intent-taxonomy.md` (KB-SYS-005), then `grep -r "<old_tool_name>" _KB/`.
-- Update the rule-based planner (`app/agent/llm/rule_based.py`) to the merged tools so the offline mode and the tests match the Claude path.
+- Update the rule-based planner (`app/agent/harness/gateway/rule_based.py`) to the merged tools so the offline mode and the tests match the Claude path.
 - Keep the confirmation gate as it is. `submit_claim` and `cancel_order` are the only gated tools.

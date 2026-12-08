@@ -19,6 +19,7 @@ from app.schemas.agent import (
     ChatResponse,
     HealthOut,
     MessageOut,
+    ModelsOut,
     RunEventOut,
     RunOut,
     RunTrace,
@@ -45,7 +46,14 @@ STREAM_DESCRIPTION = """Same request as `POST /agent/chat`, answered as Server-S
 
 Authentication, rate-limit, ownership and closed or deleted session errors are returned
 *before* the stream starts, as ordinary JSON errors with their usual status codes.
-If the client disconnects, the run still completes and is saved."""
+If the client disconnects before the answer, the run stops at its next safe point and is saved as
+`cancelled` (any proposed action is discarded; a write the customer already confirmed still completes)."""
+
+
+@router.get("/models", response_model=ModelsOut, summary="Models the customer may choose for the agent")
+async def list_models(principal: Principal = Depends(customer_or_staff),
+                      container: Container = Depends(get_container)):
+    return container.agent.list_models()
 
 
 @router.post("/chat", response_model=ChatResponse, dependencies=[Depends(chat_rate_limit)],

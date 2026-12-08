@@ -18,15 +18,21 @@ import structlog
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.agent.graph import GRAPH, AgentDeps
-from app.agent.kb.knowledge_base import KnowledgeBase
-from app.agent.llm.base import LLMClient
-from app.agent.tools.client import ToolApiClient
-from app.agent.tools.executor import ToolExecutor, ToolRuntime
-from app.agent.tracing import RunRecorder
+from app.agent.harness import decision_log
+from app.agent.harness.context.history import HistoryInput, StoredMessage
+from app.agent.harness.contract import AgentInput
+from app.agent.harness.gateway import catalog
+from app.agent.harness.gateway.base import LLMClient
+from app.agent.harness.gateway.catalog import ModelSpec
+from app.agent.harness.graph import GRAPH, AgentDeps
+from app.agent.harness.rag.retriever import Retriever
+from app.agent.harness.scratchpad import Scratchpad
+from app.agent.harness.tools.client import ToolApiClient
+from app.agent.harness.tools.executor import ToolExecutor, ToolRuntime
+from app.agent.harness.tracing import RunRecorder
 from app.core.clock import Clock
 from app.core.config import Settings
-from app.core.errors import BusinessRuleError, NotFoundError, PermissionDeniedError
+from app.core.errors import BusinessRuleError, NotFoundError, PermissionDeniedError, RateLimitedError
 from app.core.masking import redact_text
 from app.core.request_context import get_request_id
 from app.core.security import Principal, TokenService
@@ -42,6 +48,8 @@ from app.schemas.agent import (
     IntentOut,
     KbSource,
     MessageOut,
+    ModelOut,
+    ModelsOut,
     PendingActionOut,
     RunEventOut,
     RunOut,
@@ -53,7 +61,6 @@ from app.schemas.agent import (
 from app.schemas.common import Page, PageParams
 
 log = structlog.get_logger(__name__)
-RUN_TIMEOUT_S = 150
 
 # Live observer for one chat run (the SSE stream): (event, data). Must not block.
 ChatObserver = Callable[[str, dict], None]
@@ -65,17 +72,33 @@ class AgentService:
     clock: Clock
     session_factory: async_sessionmaker[AsyncSession]
     tokens: TokenService
-    kb: KnowledgeBase
+    kb: Retriever
     tool_client: ToolApiClient
-    llm_factory: Callable[[], LLMClient]
+    llm_factory: Callable[[ModelSpec], LLMClient]
 
     # ------------------------------------------------------------------ chat
-    def check_chat_allowed(self, principal: Principal, req: ChatRequest) -> None:
+    def check_chat_allowed(self, principal: Principal, req: ChatRequest) -> ModelSpec:
         if principal.role == "agent":
             raise PermissionDeniedError("Agent tokens cannot start agent runs", code="FORBIDDEN_ROLE")
         if not principal.can_access_customer(req.customer_id):
             raise PermissionDeniedError("customer_id does not match the signed-in customer",
                                         code="CUSTOMER_MISMATCH")
+        spec = catalog.resolve(self.settings, req.model)
+        if spec is None:
+            raise BusinessRuleError(
+                f"Model {req.model!r} is not available" if req.model else "No model is configured",
+                code="MODEL_NOT_SUPPORTED",
+                details={"available": [m.id for m in catalog.available_models(self.settings)]})
+        return spec
+
+    async def _check_daily_limit(self, repo: AgentRepository, customer: str) -> None:
+        limit = self.settings.agent_daily_messages_per_customer
+        if limit <= 0:
+            return
+        since = self.clock.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        if await repo.count_runs_since(customer, since) >= limit:
+            raise RateLimitedError("The daily message limit for this account has been reached",
+                                   code="DAILY_LIMIT_REACHED")
 
     async def preflight(self, principal: Principal, req: ChatRequest) -> None:
         """Every rejection chat() would raise before the run starts, without
@@ -83,16 +106,19 @@ class AgentService:
         keep their JSON status codes instead of arriving inside the stream."""
         self.check_chat_allowed(principal, req)
         async with self.session_factory() as db:
-            session = await AgentRepository(db).get_session(req.session_id)
+            repo = AgentRepository(db)
+            session = await repo.get_session(req.session_id)
             if session is not None:
                 _check_session_usable(session, req.customer_id)
+            await self._check_daily_limit(repo, req.customer_id)
 
     async def chat(self, principal: Principal, req: ChatRequest, *,
-                   observer: ChatObserver | None = None) -> ChatResponse:
-        self.check_chat_allowed(principal, req)
+                   observer: ChatObserver | None = None, cancel: asyncio.Event | None = None) -> ChatResponse:
+        spec = self.check_chat_allowed(principal, req)
         now = self.clock.now()
         async with self.session_factory() as db:
             repo = AgentRepository(db)
+            await self._check_daily_limit(repo, req.customer_id)
             session = await repo.get_session(req.session_id, for_update=True)
             if session is None:
                 session = AgentSession(session_key=req.session_id, customer_number=req.customer_id,
@@ -103,14 +129,18 @@ class AgentService:
                 _check_session_usable(session, req.customer_id)
             if not session.title:
                 session.title = title_from_message(redact_text(req.message) or "")
-            history = [
-                {"role": m.role, "content": m.content}
-                for m in await repo.recent_messages(session.id, self.settings.agent_history_turns * 2)
-            ]
+            # History comes from the database, never from the client (AGENT_HARNESS_PLAN §3).
+            stored = await repo.messages_after(session.id, session.summary_through_message_id,
+                                               self.settings.agent_history_turns * 2)
+            history = HistoryInput(
+                messages=[StoredMessage(m.role, m.content, m.id) for m in stored],
+                summary=session.history_summary, summary_through_id=session.summary_through_message_id,
+                prior_turns=session.message_count // 2, compliance_flags=list(session.compliance_flags or []),
+            )
             run = AgentRun(
                 run_key=f"run_{uuid.uuid4().hex}", session_id=session.id, customer_number=req.customer_id,
-                status="running", question=redact_text(req.message) or "", llm_provider="pending",
-                request_id=get_request_id(), started_at=now,
+                status="running", question=redact_text(req.message) or "", llm_provider=spec.provider,
+                model=spec.id, request_id=get_request_id(), started_at=now,
             )
             db.add(run)
             await db.flush()
@@ -124,53 +154,69 @@ class AgentService:
             if observer:
                 observer("run_started", {"session_id": req.session_id, "run_id": run.run_key})
 
-            llm: LLMClient = self.llm_factory()
-            run.llm_provider = llm.provider
-            recorder = RunRecorder(run.run_key, self.clock, listener=_progress_listener(observer))
-            recorder.event("run_started", "chat", summary=f"session {req.session_id}",
-                           payload={"channel": req.channel, "history_messages": len(history),
-                                    "pending_action": bool(pending), "llm_provider": llm.provider})
+            llm: LLMClient = self.llm_factory(spec)
+            pad = Scratchpad(run.run_key, model=spec.id)
+            recorder = RunRecorder(run.run_key, self.clock, listener=_progress_listener(observer), scratchpad=pad)
+            recorder.event("run_started", "chat", summary=f"session {req.session_id}, model {spec.id}",
+                           payload={"channel": req.channel, "history_messages": len(stored),
+                                    "prior_turns": history.prior_turns, "pending_action": bool(pending),
+                                    "model": spec.id, "llm_provider": spec.provider})
             runtime = ToolRuntime(
                 customer_number=req.customer_id, session_key=req.session_id, run_key=run.run_key,
                 token=self.tokens.issue_agent_token(req.customer_id, req.session_id, run.run_key),
-                client=self.tool_client, kb=self.kb, recorder=recorder, kb_top_k=self.settings.kb_top_k,
-                pending_action=None,
+                client=self.tool_client, kb=self.kb, recorder=recorder, scratchpad=pad,
+                kb_top_k=self.settings.kb_top_k,
             )
-            executor = ToolExecutor(runtime)
-            deps = AgentDeps(llm=llm, executor=executor, recorder=recorder, settings=self.settings, clock=self.clock)
-            state_in = {
-                "customer_number": req.customer_id, "raw_message": req.message, "history": history,
-                "confirm_action_id": req.confirm_action_id, "pending_action": pending,
-            }
+            deps = AgentDeps(llm=llm, executor=ToolExecutor(runtime), recorder=recorder, scratchpad=pad,
+                             settings=self.settings, clock=self.clock, cancel=cancel)
+            agent_input = AgentInput(message=req.message, conversation_id=req.session_id, model=spec.id,
+                                     customer_id=req.customer_id, confirm_action_id=req.confirm_action_id,
+                                     pending_action=pending, history=history)
             status, error_code, error_message, final = "completed", None, None, {}
             try:
-                final = await asyncio.wait_for(GRAPH.ainvoke(state_in, config={"configurable": {"deps": deps}}),
-                                               timeout=RUN_TIMEOUT_S)
+                final = await asyncio.wait_for(
+                    GRAPH.ainvoke({"input": agent_input}, config={"configurable": {"deps": deps}}),
+                    timeout=self.settings.agent_run_timeout_s)
                 answer = final.get("final_text") or ""
+                stop_reason = final.get("stop_reason") or "done"
+                if stop_reason == "cancelled":  # the customer closed the stream before the answer
+                    status = "cancelled"
             except TimeoutError:
                 status, error_code, error_message = "failed", "AGENT_TIMEOUT", "The agent run timed out"
-                answer = "I'm sorry, that took too long on my side. Please try again in a moment."
+                stop_reason = "timeout"
+                answer = "I apologize; that took too long on my side. Please try again in a moment."
             except Exception as exc:  # never leak internals to the customer
                 log.exception("agent_run_failed", run_id=run.run_key)
                 status, error_code, error_message = "failed", "AGENT_ERROR", type(exc).__name__
-                answer = ("I'm sorry, something went wrong on my side and I couldn't complete that. Please try "
+                stop_reason = "error"
+                answer = ("I apologize; something went wrong on my side and I could not complete that. Please try "
                           "again, or ask me to connect you with our team.")
             if status == "failed":
                 recorder.event("error", "run", status="error", summary=error_code,
                                payload={"error_type": error_message})
+                if runtime.pending_action is not None:  # F-1: never carry an unexplained proposal forward
+                    recorder.event("decision", "discard_proposed_action", status="error",
+                                   summary=f"{stop_reason}: discarded {runtime.pending_action['summary']}")
+                    runtime.pending_action = None
+            pad.exit = {**pad.exit, "status": status, "stop_reason": stop_reason}
 
             # Pending action carried to the next turn: newly gated one, or none.
             new_pending = runtime.pending_action
             session.pending_action = new_pending
+            update = final.get("history_update")
+            if update and update.get("summary"):
+                session.history_summary = update["summary"]
+                session.summary_through_message_id = update["through_id"]
+            flags = sorted(set(session.compliance_flags or []) | set(final.get("new_compliance_flags") or []))
+            session.compliance_flags = flags or None
             completed_at = self.clock.now()
-            recorder.event("run_completed", status, status="ok" if status == "completed" else "error",
-                           summary=f"{len(recorder.tool_calls)} tool calls",
+            recorder.event("run_completed", status, status="ok" if status != "failed" else "error",
+                           summary=f"{stop_reason}; {len(recorder.tool_calls)} tool calls",
                            duration_ms=recorder.elapsed_ms)
             run.status, run.error_code, run.error_message = status, error_code, error_message
             run.final_response = answer
             run.intent, run.intent_confidence = final.get("intent"), final.get("confidence")
-            run.model = recorder.model or llm.model
-            run.llm_provider = deps.llm.provider
+            run.model = recorder.model or spec.id
             run.llm_calls, run.tool_call_count = recorder.llm_calls, len(recorder.tool_calls)
             run.kb_retrieval_count = recorder.kb_retrievals
             run.input_tokens, run.output_tokens = recorder.input_tokens, recorder.output_tokens
@@ -186,11 +232,12 @@ class AgentService:
                 requires_confirmation=new_pending is not None,
                 executed_action=_executed_out(final.get("executed_action")),
                 escalation=EscalationOut(**escalation) if escalation else None,
-                llm_provider=deps.llm.provider,
+                llm_provider=spec.provider, model=run.model, stop_reason=stop_reason,
                 duration_ms=recorder.elapsed_ms,
             )
             db.add(AgentMessage(session_id=session.id, run_id=run.id, role="assistant", content=answer,
                                 metadata_={"intent": run.intent, "tools": recorder.tools_used,
+                                           "model": run.model,
                                            "pending_action_id": new_pending["action_id"] if new_pending else None,
                                            "response": response.model_dump(
                                                mode="json", exclude={"session_id", "message"})},
@@ -203,7 +250,31 @@ class AgentService:
             events, calls = recorder.to_rows(run.id)
             repo.add_events(events, calls)
             await db.commit()
+        await self._write_decision_log(pad, run, req, recorder)
         return response
+
+    async def _write_decision_log(self, pad: Scratchpad, run: AgentRun, req: ChatRequest,
+                                  recorder: RunRecorder) -> None:
+        path = self.settings.agent_decision_log_path
+        if path is None:
+            return
+        entry = decision_log.render(
+            pad, when=run.started_at, session_key=req.session_id, customer=req.customer_id, question=req.message,
+            meta={"max_iterations": self.settings.agent_max_iterations, "llm_calls": recorder.llm_calls,
+                  "tool_calls": len(recorder.tool_calls), "input_tokens": recorder.input_tokens,
+                  "output_tokens": recorder.output_tokens, "duration_ms": recorder.elapsed_ms})
+        try:
+            await asyncio.to_thread(decision_log.append, path, entry)
+        except OSError:
+            log.warning("decision_log_write_failed", run_id=run.run_key, path=str(path))
+
+    def list_models(self) -> ModelsOut:
+        default = catalog.default_model(self.settings)
+        return ModelsOut(
+            default_model=default.id if default else None,
+            models=[ModelOut(id=m.id, label=m.label, provider=m.provider, context_window=m.context_window,
+                             default=default is not None and m.id == default.id)
+                    for m in catalog.available_models(self.settings)])
 
     # ------------------------------------------------------------------ observability
     async def _owned_session(self, repo: AgentRepository, principal: Principal, session_key: str, *,
@@ -325,12 +396,12 @@ class AgentService:
             checks.append(HealthCheck(name="database", status="down", detail={"error": type(exc).__name__}))
         kb = self.kb.stats()
         checks.append(HealthCheck(name="knowledge_base", status="ok" if kb["chunks"] else "down", detail=kb))
-        provider = self.settings.resolved_llm_provider
+        offered = catalog.available_models(self.settings)
+        real = [m.id for m in offered if m.provider != "rule_based"]
         checks.append(HealthCheck(
-            name="llm", status="ok" if provider == "anthropic" else "degraded",
-            detail={"provider": provider, "model": self.settings.anthropic_model if provider == "anthropic"
-                    else "rule-based-planner-v1",
-                    "note": None if provider == "anthropic" else "No LLM configured: deterministic planner in use"},
+            name="llm", status="ok" if real else ("degraded" if offered else "down"),
+            detail={"models": [m.id for m in offered],
+                    "note": None if real else "No provider key configured: only the offline planner is offered"},
         ))
         tool_ok = await self.tool_client.health()
         breaker = self.tool_client.breaker.snapshot()
@@ -431,12 +502,16 @@ def _executed_out(e: dict | None) -> dict | None:
     if not e:
         return None
     result = e.get("result") if isinstance(e.get("result"), dict) else {}
-    refs = {k: result.get(k) for k in ("order_id", "ticket_number", "status") if result.get(k)}
-    if isinstance(result.get("refund"), dict):
-        refs["refund_id"] = result["refund"].get("refund_id")
-        refs["amount"] = result["refund"].get("amount")
-    if isinstance(result.get("rma"), dict):
-        refs["rma_number"] = result["rma"].get("rma_number")
+    refs = {k: result.get(k) for k in ("order_id", "ticket_number", "status", "route") if result.get(k)}
+    refund = result.get("refund") if isinstance(result.get("refund"), dict) else {}
+    refund = refund.get("refund") if isinstance(refund.get("refund"), dict) else refund  # claim: nested result
+    if refund:
+        refs["refund_id"], refs["amount"] = refund.get("refund_id"), refund.get("amount")
+    rma = result.get("rma") if isinstance(result.get("rma"), dict) else {}
+    rma = rma.get("rma") if isinstance(rma.get("rma"), dict) else rma  # claim: ReturnCreated wraps the RMA
+    upload = result.get("evidence_upload") if isinstance(result.get("evidence_upload"), dict) else {}
+    if rma.get("rma_number") or upload.get("rma_number"):
+        refs["rma_number"] = rma.get("rma_number") or upload.get("rma_number")
     return {"action_id": e["action_id"], "tool": e["tool"], "ok": e["ok"], "references": refs}
 
 

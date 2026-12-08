@@ -63,17 +63,22 @@ describe("messagesToTurns", () => {
       msg({ message_id: "m5", content: "again", run_id: "run_3" }),
       msg({ message_id: "m6", role: "assistant", content: "Sorry, it broke", run_id: "run_3", meta: meta({ status: "failed" }) }),
       msg({ message_id: "m7", content: "never answered", run_id: "run_4" }),
+      msg({ message_id: "m8", content: "stop me", run_id: "run_5" }),
+      msg({ message_id: "m9", role: "assistant", content: "This request was stopped", run_id: "run_5", meta: meta({ status: "cancelled" }) }),
     ]);
     expect(turns.map((t) => [t.id, t.status])).toEqual([
       ["run_1", "complete"],
       ["run_2", "complete"],
       ["run_3", "error"],
       ["run_4", "error"],
+      ["run_5", "error"],
     ]);
     expect(turns[0].actionDecision).toBe("confirmed");
     expect(turns[0].ai?.meta?.pending_action).toEqual(offer);
     expect(turns[1].confirmActionId).toBe("act_1");
     expect(turns[2].error).toBe("Sorry, it broke");
+    expect(turns[4].stopped).toBe(true);
+    expect(turns[4].ai).toBeNull();
   });
 });
 

@@ -1,10 +1,14 @@
-"""Provider-neutral LLM interface used by the LangGraph nodes. Messages use the
-Anthropic Messages format (role + content blocks), which the rule-based
-planner also reads, so both implementations drive the same graph."""
+"""Provider-neutral model interface used by the LangGraph nodes.
+
+Messages are LangChain messages (``HumanMessage``, ``AIMessage``, ``ToolMessage``):
+the same list drives the LangChain chat models (Claude, GPT) and the offline
+rule-based planner, so every model runs the exact same graph, tools and gate."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+from langchain_core.messages import AIMessage, BaseMessage
 
 
 @dataclass
@@ -18,12 +22,22 @@ class ToolCall:
 class AssistantTurn:
     text: str
     tool_calls: list[ToolCall]
-    stop_reason: str  # end_turn | tool_use | max_tokens | refusal | pause_turn
-    raw_content: list[Any]  # provider-native content blocks, appended to history unchanged
+    # done | tool_use | max_tokens | refusal
+    stop_reason: str
+    message: AIMessage  # the model's own message, replayed unchanged to the same provider within the run
     model: str
     input_tokens: int = 0
     output_tokens: int = 0
     tool_selection_note: str | None = None  # structured, non-CoT description of the decision
+
+
+@dataclass
+class Summary:
+    text: str
+    model: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    truncated: bool = False
 
 
 @dataclass
@@ -52,5 +66,7 @@ class LLMClient(Protocol):
     model: str
 
     async def complete(
-        self, system: str, messages: list[dict], tools: list[dict], context: PlannerContext
+        self, system: str, messages: list[BaseMessage], tools: list[dict], context: PlannerContext
     ) -> AssistantTurn: ...
+
+    async def summarize(self, instructions: str, content: str, max_tokens: int) -> Summary: ...
