@@ -35,6 +35,8 @@ export function actionLabels(tool: string): { confirm: string; decline: string }
       return { confirm: "Start return", decline: "Not now" };
     case "request_refund":
       return { confirm: "Request refund", decline: "Not now" };
+    case "submit_claim":
+      return { confirm: "Submit claim", decline: "Not now" };
     default:
       return { confirm: "Go ahead", decline: "Not now" };
   }
@@ -51,9 +53,9 @@ const YES = /^(yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|go ahead|do it|pl
 /** Every action that changes an order needs an explicit yes. */
 const STRICT_YES = /^(yes|yes please|go ahead|please go ahead|yes go ahead|yes please go ahead)$/;
 /**
- * Mirrors AFFIRM_RE in app/agent/intent.py: the backend confirms on any message
- * that merely starts with one of these words. Used to stop a casual "ok, but…"
- * from reaching it while an irreversible offer is open.
+ * Casual agreement ("ok, but…", "sure"). The backend's AFFIRM_RE (app/agent/intent.py)
+ * now confirms only a strict yes and treats these as an unrelated reply, which discards
+ * the open offer, so the UI still holds them back while an irreversible offer is open.
  */
 const BACKEND_AFFIRM = /^\s*(yes|yeah|yep|yup|sure|ok(ay)?|confirm(ed)?|go ahead|do it|please do|correct|that'?s (right|fine|correct)|sounds good|approved?)\b/i;
 
@@ -91,6 +93,7 @@ const ACTION_NOUNS: Record<string, string> = {
   cancel_order: "Cancellation",
   create_return_request: "Return",
   request_refund: "Refund",
+  submit_claim: "Claim",
 };
 
 const STATE_PHRASES: Record<ActionState, string> = {
@@ -142,6 +145,7 @@ const OUTCOME_TITLES: Record<string, string> = {
   cancel_order: "Order cancelled",
   create_return_request: "Return started",
   request_refund: "Refund requested",
+  submit_claim: "Claim submitted",
 };
 
 /** Keys of executed_action.references (app/agent/service.py _executed_out). */

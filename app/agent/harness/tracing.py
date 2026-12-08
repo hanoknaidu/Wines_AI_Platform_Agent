@@ -14,6 +14,7 @@ from typing import Any
 
 import structlog
 
+from app.agent.harness.scratchpad import Scratchpad
 from app.core.clock import Clock
 from app.core.masking import redact_mapping
 from app.models import AgentRunEvent, AgentToolCall
@@ -68,6 +69,8 @@ class RunRecorder:
     # Optional live observer (the SSE stream): gets (event_type, name) only, never
     # payloads or arguments. It must not raise or block; failures are ignored.
     listener: Callable[[str, str | None], None] | None = None
+    # Second sink: every event is also a scratchpad decision, which feeds decision_log.md.
+    scratchpad: Scratchpad | None = None
     _seq: int = 0
     _t0: float = field(default_factory=time.perf_counter)
 
@@ -80,6 +83,8 @@ class RunRecorder:
         ev = _Event(self._next(), event_type, name, status, summary,
                     redact_mapping(payload) if payload else None, self.clock.now(), duration_ms)
         self.events.append(ev)
+        if self.scratchpad is not None:
+            self.scratchpad.decide(event_type, name, status, summary)
         log.info("agent_event", run_id=self.run_key, seq=ev.seq, event_type=event_type, name=name, status=status)
         self._notify(event_type, name)
 
@@ -107,11 +112,19 @@ class RunRecorder:
                                   f"{http_method or 'KB'} {http_path or ''} -> {status_code or outcome}".strip(),
                                   {"outcome": outcome, "error_code": error_code, "attempts": attempts},
                                   self.clock.now(), duration_ms))
+        if self.scratchpad is not None:
+            self.scratchpad.decide("tool_call", tool_name, outcome,
+                                   f"{http_method or 'KB'} {http_path or ''} -> {status_code or outcome}".strip())
         self._notify("tool_call", tool_name)
 
     def llm_usage(self, model: str, input_tokens: int, output_tokens: int) -> None:
         self.llm_calls += 1
         self.model = model
+        self.input_tokens += input_tokens
+        self.output_tokens += output_tokens
+
+    def summarizer_usage(self, input_tokens: int, output_tokens: int) -> None:
+        """Summarizer calls count toward the run's tokens, not its ReAct iterations."""
         self.input_tokens += input_tokens
         self.output_tokens += output_tokens
 

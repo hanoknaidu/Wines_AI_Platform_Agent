@@ -23,8 +23,11 @@ from app.models import (
 from app.repositories.misc_repo import ReturnRepository
 from app.repositories.order_repo import OrderRepository
 from app.schemas.refund import (
+    ClaimRequest,
+    ClaimResult,
     EligibilityResult,
     EvidenceUploadLink,
+    LineSelection,
     RefundLineOut,
     RefundOut,
     RefundRequest,
@@ -182,6 +185,10 @@ class RefundService(_ClaimsBase):
         if not req.confirmed_by_customer:
             raise BusinessRuleError("The customer must explicitly confirm the refund first",
                                     code="CONFIRMATION_REQUIRED")
+        if req.reason_code == "change_of_mind" and not req.rma_number and not ctx.principal.is_staff:
+            # F-3: the unopened bottles must come back first, so a change-of-mind refund needs a return (A-34).
+            raise BusinessRuleError("A change-of-mind refund needs a return first: the unopened bottles must "
+                                    "come back (A-34)", code="RETURN_REQUIRED")
         order = await ctx.owned_order(order_number, for_update=True)
         rma = None
         selection = {i.line_number: i.quantity for i in req.items} if req.items else None
@@ -478,11 +485,16 @@ class ReturnService(_ClaimsBase):
             raise NotFoundError("Return not found", code="RETURN_NOT_FOUND")
         if not rma.is_active or rma.status in ("completed",):
             raise BusinessRuleError("This return is closed", code="RETURN_CLOSED")
+        link = self.signed_upload_link(rma_number, rma.customer_id)
+        await self.ctx.session.commit()
+        return link
+
+    def signed_upload_link(self, rma_number: str, customer_id: int) -> EvidenceUploadLink:
+        """A short-lived signed photo upload link. Audited; the caller commits."""
         expires = self.ctx.now + timedelta(hours=24)
         secret = self.ctx.settings.jwt_secret.get_secret_value().encode()
         sig = hmac.new(secret, f"{rma_number}|{int(expires.timestamp())}".encode(), hashlib.sha256).hexdigest()[:32]
-        self.ctx.audit("return.evidence_link", "return", rma_number, customer_id=rma.customer_id)
-        await self.ctx.session.commit()
+        self.ctx.audit("return.evidence_link", "return", rma_number, customer_id=customer_id)
         return EvidenceUploadLink(
             rma_number=rma_number,
             upload_link=f"{self.ctx.settings.evidence_upload_base_url}/{rma_number}?exp={int(expires.timestamp())}&sig={sig}",
@@ -492,4 +504,104 @@ class ReturnService(_ClaimsBase):
         )
 
 
-__all__ = ["RefundService", "ReturnService", "refund_out", "return_out"]
+class ClaimService(_ClaimsBase):
+    """POST /orders/{id}/claims (B-2): one claim, routed on the server. First match wins:
+
+    1. a card dispute is open        -> refused, P2 ticket (chargeback_open)
+    2. remedy replacement/redelivery -> return (RMA)
+    3. change_of_mind or wrong_item  -> return (RMA): the bottle must come back
+    4. evidence required, none yet   -> return (RMA) with an upload link; an open RMA is reused
+    5. otherwise                     -> refund (over the agent limit becomes pending_approval)
+    """
+
+    def __init__(self, ctx: ServiceContext, gateway: PaymentGateway) -> None:
+        super().__init__(ctx)
+        self.gateway = gateway
+
+    async def submit(self, order_number: str, req: ClaimRequest, idempotency_key: str) -> tuple[int, ClaimResult]:
+        ctx = self.ctx
+        if not req.confirmed_by_customer:
+            raise BusinessRuleError("The customer must explicitly confirm the claim first",
+                                    code="CONFIRMATION_REQUIRED")
+        order = await ctx.owned_order(order_number, for_update=True)
+        facts = compute_facts(order)
+        rule = RULES[req.reason_code]
+
+        if facts.chargeback_open:
+            ticket = await SupportService(ctx).create_ticket(TicketCreate(
+                customer_id=order.customer.customer_number, order_id=order.order_number, category="payment_issue",
+                priority="P2", reason_code="chargeback_open",
+                subject=f"Claim on {order.order_number} while a card dispute is open",
+                summary=(f"Customer filed a {rule.label} claim on {order.order_number}. A card dispute is open, "
+                         "so no refund or return was created (RF-R5). Finance to follow up."),
+            ), commit=False)
+            ctx.audit("claim.submit", "order", order.order_number, customer_id=order.customer_id,
+                      outcome="denied", reason="chargeback_open", idempotency_key=idempotency_key)
+            await ctx.session.flush()
+            return 202, ClaimResult(
+                order_id=order.order_number, route="refused", route_reason="chargeback_open",
+                ticket_number=ticket.ticket_number,
+                message="A card dispute is open on this order, so our finance team will handle it.",
+            )
+
+        if req.remedy in ("replacement", "redelivery"):
+            return await self._return(order, req, idempotency_key, "replacement_or_redelivery")
+        if req.reason_code in ("change_of_mind", "wrong_item"):
+            return await self._return(order, req, idempotency_key, "item_must_come_back")
+        open_rma = next((r for r in order.returns if r.is_active and r.status in ("requested", "needs_review",
+                                                                                   "approved")
+                         and any(ri.reason_code == req.reason_code for ri in r.items)), None)
+        if rule.evidence_required and not self._evidence_on_file(order, req.reason_code):
+            if open_rma is not None:  # reuse it: re-issue the upload link only
+                link = ReturnService(ctx).signed_upload_link(open_rma.rma_number, order.customer_id)
+                await ctx.session.flush()
+                return 200, ClaimResult(
+                    order_id=order.order_number, route="return", route_reason="evidence_required",
+                    reused_rma=True, evidence_upload=link,
+                    message=f"Claim {open_rma.rma_number} is already open; photos are still needed.",
+                )
+            return await self._return(order, req, idempotency_key, "evidence_required")
+
+        refund_req = RefundRequest(
+            reason_code=req.reason_code,
+            method="store_credit" if req.remedy == "store_credit" else "original_payment",
+            items=req.items, rma_number=open_rma.rma_number if open_rma is not None else None,
+            confirmed_by_customer=True, customer_note=req.customer_notes,
+        )
+        status, refund = await RefundService(ctx, self.gateway).request_refund(
+            order_number, refund_req, idempotency_key)
+        return status, ClaimResult(
+            order_id=order.order_number, route="refund", route_reason="refund_direct", refund=refund,
+            ticket_number=refund.ticket_number, message=refund.message,
+        )
+
+    async def _return(self, order: Order, req: ClaimRequest, idempotency_key: str,
+                      why: str) -> tuple[int, ClaimResult]:
+        ctx = self.ctx
+        items = req.items
+        if not items:
+            elig = await ReturnService(ctx).eligibility(order.order_number, req.reason_code)
+            items = [LineSelection(line_number=i.line_number, quantity=i.refundable_quantity)
+                     for i in elig.eligible_items if i.refundable_quantity > 0]
+            if not items:
+                raise BusinessRuleError(
+                    elig.reasons[0].message if elig.reasons else "No items on this order are eligible for a claim",
+                    code="RETURN_NOT_ELIGIBLE",
+                    details={"reasons": [r.model_dump() for r in elig.reasons], "next_steps": elig.next_steps})
+        return_req = ReturnRequestIn(
+            reason_code=req.reason_code, items=items, remedy=req.remedy, item_condition=req.item_condition,
+            confirmed_by_customer=True, customer_notes=req.customer_notes,
+        )
+        service = ReturnService(ctx)
+        status, created = await service.create_return(order.order_number, return_req, idempotency_key)
+        link = None
+        if created.evidence_required:
+            link = service.signed_upload_link(created.rma.rma_number, order.customer_id)
+            await ctx.session.flush()
+        return status, ClaimResult(
+            order_id=order.order_number, route="return", route_reason=why, rma=created, evidence_upload=link,
+            message=f"Claim {created.rma.rma_number} is open ({created.eligibility.replace('_', ' ')}).",
+        )
+
+
+__all__ = ["ClaimService", "RefundService", "ReturnService", "refund_out", "return_out"]

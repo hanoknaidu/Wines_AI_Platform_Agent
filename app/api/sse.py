@@ -13,9 +13,11 @@ the connection open. The agent produces its answer whole today, so `delta`
 events are that answer cut into word chunks; a token-streaming agent can emit
 them as it generates without changing the protocol.
 
-The run is a background task: if the client disconnects (the customer presses
-Stop), the run still finishes and is saved, so a confirmed refund or
-cancellation is never cut off halfway."""
+The run is a background task. If the client disconnects (the customer presses
+Stop) before the answer is ready, the run is signalled to stop at its next safe
+point: an in-flight model call is abandoned, no new tool calls start, any proposed
+action is discarded, and the run is saved as ``cancelled``. A write the customer
+already confirmed is never cut off halfway."""
 from __future__ import annotations
 
 import asyncio
@@ -60,13 +62,14 @@ def chunk_words(text: str, words_per_chunk: int) -> Iterator[str]:
 async def stream_chat(agent: AgentService, settings: Settings, principal: Principal,
                       req: ChatRequest) -> AsyncIterator[bytes]:
     queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+    cancel = asyncio.Event()
 
     def observe(event: str, data: dict) -> None:
         queue.put_nowait((event, data))
 
     async def run() -> None:
         try:
-            queue.put_nowait(("_result", await agent.chat(principal, req, observer=observe)))
+            queue.put_nowait(("_result", await agent.chat(principal, req, observer=observe, cancel=cancel)))
         except AppError as exc:
             queue.put_nowait(("_error", error_body(exc.code, exc.message, exc.retryable, exc.details)))
         except Exception:
@@ -77,23 +80,31 @@ async def stream_chat(agent: AgentService, settings: Settings, principal: Princi
     _RUNS.add(task)
     task.add_done_callback(_RUNS.discard)
 
-    yield b"retry: 3000\n\n"
-    while True:
-        try:
-            event, data = await asyncio.wait_for(queue.get(), timeout=settings.chat_stream_heartbeat_s)
-        except TimeoutError:
-            yield b": keep-alive\n\n"
-            continue
-        if event == "_error":
-            yield sse("error", data)
-            return
-        if event == "_result":
-            response: ChatResponse = data
-            delay = settings.chat_stream_chunk_delay_ms / 1000
-            for piece in chunk_words(response.message, settings.chat_stream_chunk_words):
-                yield sse("delta", {"text": piece})
-                if delay:
-                    await asyncio.sleep(delay)
-            yield sse("done", response.model_dump(mode="json"))
-            return
-        yield sse(event, data)
+    finished = False  # the run produced its result or error: a later disconnect changes nothing
+    try:
+        yield b"retry: 3000\n\n"
+        while True:
+            try:
+                event, data = await asyncio.wait_for(queue.get(), timeout=settings.chat_stream_heartbeat_s)
+            except TimeoutError:
+                yield b": keep-alive\n\n"
+                continue
+            if event == "_error":
+                finished = True
+                yield sse("error", data)
+                return
+            if event == "_result":
+                finished = True
+                response: ChatResponse = data
+                delay = settings.chat_stream_chunk_delay_ms / 1000
+                for piece in chunk_words(response.message, settings.chat_stream_chunk_words):
+                    yield sse("delta", {"text": piece})
+                    if delay:
+                        await asyncio.sleep(delay)
+                yield sse("done", response.model_dump(mode="json"))
+                return
+            yield sse(event, data)
+    finally:
+        if not finished:  # client went away (or the stream was closed) before the answer
+            cancel.set()
+            log.info("chat_stream_disconnected", session_id=req.session_id)

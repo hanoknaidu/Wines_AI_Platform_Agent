@@ -40,7 +40,7 @@ The answers come from the store's own live data (orders, stock, policies for eac
 ## Brand Commitments
 
 - Name: **SipGuide AI** (user's choice, 2026-11-23). A quick web search found no product with this name, but no trademark search has been done.
-- Voice: from `_KB/00_system/agent-persona-and-tone.md`. A friendly, knowledgeable wine-shop associate who is never snobby, plain-spoken, concise and warm. It is clearly an AI and offers a human when asked.
+- Voice: from `_KB/00_system/agent-persona-and-tone.md`. A formal, courteous and knowledgeable wine-shop associate: complete sentences, plain language, no slang, contractions, emojis or exclamation marks; never condescending; concise. It is clearly an AI and offers a human when asked.
 - The user cited the Wine Spectator app as a reference for a clean, minimal feel. Never use that publication's name, logo, marks or layout as branding.
 
 ## Evidence on Hand

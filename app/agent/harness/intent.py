@@ -32,8 +32,11 @@ ACTION_RE = re.compile(
     r"\b(i want (a |my )?(refund|money back)|refund (me|it|my order|the order)|please (refund|cancel|process|"
     r"go ahead|return)|process (the|my|a) (refund|return)|issue (a |the )?refund|start (a |the )?return|"
     r"cancel (my|the|this) order|i want to (cancel|return)|give me (a|my) refund)\b", re.I)
-AFFIRM_RE = re.compile(r"^\s*(yes|yeah|yep|yup|sure|ok(ay)?|confirm(ed)?|go ahead|do it|please do|correct|"
-                       r"that'?s (right|fine|correct)|sounds good|approved?)\b", re.I)
+# F-1: only an explicit confirmation executes a pending action. "ok thanks" or "sure" once
+# issued an $83.18 refund; the whole message must be one of these phrases (or the button).
+AFFIRM_RE = re.compile(
+    r"^\s*(?:yes(?:[, ]+please)?(?:[, ]+(?:please[, ]+)?(?:go ahead|do it|proceed))?|go ahead|"
+    r"i confirm|confirm(?:ed)?)\s*[.!]*\s*$", re.I)
 NEGATE_RE = re.compile(r"\b(no|nope|don'?t|do not|cancel that|stop|wait|never ?mind|not now|hold on)\b", re.I)
 
 RULES: list[tuple[str, float, re.Pattern]] = [
@@ -136,7 +139,23 @@ def classify(text: str) -> Intent:
 
 
 def is_affirmative(text: str) -> bool:
-    return bool(AFFIRM_RE.search(text)) and not re.search(r"\b(no|not|don'?t)\b", text, re.I)
+    return bool(AFFIRM_RE.match(text))
+
+
+# Vocabulary of this retailer's domain. Used only by the offline planner to decline an
+# unrelated general question without searching; a real model decides scope itself.
+IN_SCOPE_RE = re.compile(
+    r"\b(wines?|winery|bottles?|vino|vintage|grapes?|varietal|red|white|ros[eé]|sparkling|champagne|prosecco|cava|"
+    r"cabernet|merlot|pinot|chardonnay|riesling|sauvignon|syrah|shiraz|malbec|zinfandel|tempranillo|sangiovese|"
+    r"nebbiolo|barolo|rioja|chianti|bordeaux|burgundy|port|sherry|sake|spirits?|liquor|alcohol|drinks?|pair(ing)?s?|"
+    r"tast(e|ing)|tannins?|dry|sweet|cellar|decant\w*|cork\w*|orders?|deliver\w*|ship\w*|pick ?up|returns?|refunds?|"
+    r"cancel\w*|claims?|stores?|shop|hours|price\w*|discount|promo\w*|coupon|loyalty|points|gift|account|receipt|"
+    r"payment|charged?|ticket|case|in stock|sold out|hoboken|chelsea|zip|21|id|age|sommelier|cheese|dinner|"
+    r"wedding|party|label|nj|ny|new jersey|new york)\b", re.I)
+
+
+def looks_in_scope(text: str) -> bool:
+    return bool(IN_SCOPE_RE.search(text))
 
 
 def is_negative(text: str) -> bool:

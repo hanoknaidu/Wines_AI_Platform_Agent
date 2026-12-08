@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy import func, select
 
-from app.agent.llm.base import AssistantTurn, LLMError, ToolCall
+from app.agent.harness.context.tokens import content_text
+from app.agent.harness.gateway.base import AssistantTurn, LLMError, ToolCall
 from app.models import Refund, ReturnRequest
 
 API = "/api/v1"
@@ -23,13 +25,13 @@ class TestScenarios:
     async def test_where_is_my_order(self, client, auth):
         out = await chat(client, auth, "C-100004", "Where is my latest order?")
         assert out["status"] == "completed" and out["intent"]["name"] == "order.status"
-        assert out["tools_used"][:2] == ["list_customer_orders", "get_order_status"]
-        assert "get_order_tracking" in out["tools_used"] and "WA-100120" in out["message"]
+        assert out["tools_used"][:2] == ["list_customer_orders", "get_order"]  # get_order includes tracking
+        assert "WA-100120" in out["message"] and out["stop_reason"] == "done"
 
     async def test_refund_question_does_not_issue_a_refund(self, client, auth, container):
         out = await chat(client, auth, "C-100005", "Can I get a refund for my order?")
-        assert {"get_order", "search_kb", "check_refund_eligibility"} <= set(out["tools_used"])
-        assert "request_refund" not in out["tools_used"] and out["pending_action"] is None
+        assert {"get_order", "search_kb", "check_eligibility"} <= set(out["tools_used"])
+        assert "submit_claim" not in out["tools_used"] and out["pending_action"] is None
         assert out["kb_sources"] and "What went wrong" in out["message"]
         async with container.session_factory() as db:
             assert (await db.execute(select(func.count()).select_from(Refund))).scalar_one() == 7
@@ -38,17 +40,19 @@ class TestScenarios:
         first = await chat(client, auth, "C-100005", "I got the wrong bottle in WA-100114, please refund me")
         assert first["requires_confirmation"] is True
         pending = first["pending_action"]
-        assert pending["tool"] == "request_refund" and "Shall I go ahead" in first["message"]
+        assert pending["tool"] == "submit_claim" and "Shall I go ahead" in first["message"]
         async with container.session_factory() as db:  # nothing executed yet
             assert (await db.execute(select(func.count()).select_from(Refund))).scalar_one() == 7
 
         second = await chat(client, auth, "C-100005", "yes please")
         assert second["intent"]["name"] == "action.confirmed"
         assert second["executed_action"]["ok"] is True and second["pending_action"] is None
-        refund_id = second["executed_action"]["references"]["refund_id"]
-        assert refund_id in second["message"]
-        refunds = (await client.get(f"{API}/orders/WA-100114/refunds", headers=auth("C-100005"))).json()
-        assert any(r["refund_id"] == refund_id and r["status"] == "succeeded" for r in refunds)
+        refs = second["executed_action"]["references"]
+        # F-3 claim routing: a wrong item must come back, so the claim opens an RMA instead of refunding.
+        assert refs["route"] == "return" and refs["rma_number"] in second["message"]
+        assert "We'll" not in second["message"]  # formal tone
+        returns = (await client.get(f"{API}/orders/WA-100114/returns", headers=auth("C-100005"))).json()
+        assert any(r["rma_number"] == refs["rma_number"] for r in returns)
 
         # Replaying the same confirmation can't refund twice (idempotency key = action id)
         third = await chat(client, auth, "C-100005", "yes")
@@ -78,7 +82,7 @@ class TestScenarios:
 
     async def test_defect_claim_proposes_return_with_evidence(self, client, auth):
         out = await chat(client, auth, "C-100005", "The wine from WA-100114 tastes corked, please refund me")
-        assert out["pending_action"]["tool"] == "create_return_request"
+        assert out["pending_action"]["tool"] == "submit_claim"
         done = await chat(client, auth, "C-100005", "yes")
         assert done["executed_action"]["references"]["rma_number"].startswith("RMA-")
         assert "upload" in done["message"].lower()
@@ -90,7 +94,7 @@ class TestScenarios:
 
     async def test_why_was_my_refund_rejected(self, client, auth):
         out = await chat(client, auth, "C-100010", "Why was my refund rejected for WA-100118?")
-        assert {"get_order_refunds", "get_order_returns", "search_kb"} <= set(out["tools_used"])
+        assert {"get_order", "search_kb"} <= set(out["tools_used"])  # get_order include=claims
         assert "RMA-300006" in out["message"]
 
     async def test_products(self, client, auth):
@@ -99,7 +103,7 @@ class TestScenarios:
 
     async def test_wrong_item_creates_ticket(self, client, auth):
         out = await chat(client, auth, "C-100005", "I received the wrong item in WA-100114.")
-        assert out["tools_used"][:2] == ["get_order", "get_order_items"]
+        assert out["tools_used"][:2] == ["get_order", "check_eligibility"]
         assert "create_support_ticket" in out["tools_used"]
         assert out["escalation"]["ticket_number"].startswith("TKT-")
 
@@ -115,7 +119,7 @@ class TestScenarios:
     async def test_card_number_is_redacted_everywhere(self, client, auth):
         out = await chat(client, auth, "C-100001", "my card is 4111 1111 1111 1111, where is my order?",
                          session="S-PII")
-        assert "4111" not in out["message"] and "don't share card numbers" in out["message"]
+        assert "4111" not in out["message"] and "do not share card numbers" in out["message"]
         msgs = (await client.get(f"{API}/agent/sessions/S-PII/messages", headers=auth("C-100001"))).json()
         assert all("4111 1111" not in m["content"] for m in msgs["items"])
 
@@ -171,7 +175,7 @@ class TestObservability:
         assert [s["seq"] for s in steps] == sorted(s["seq"] for s in steps)
 
         tools = (await client.get(f"{API}/agent/runs/{out['run_id']}/tools", headers=h)).json()
-        elig = next(t for t in tools if t["tool_name"] == "check_refund_eligibility")
+        elig = next(t for t in tools if t["tool_name"] == "check_eligibility")
         assert elig["http_method"] == "GET" and elig["status_code"] == 200 and elig["outcome"] == "success"
         assert elig["http_path"].endswith("/refund-eligibility")
 
@@ -202,62 +206,69 @@ class TestObservability:
 
 
 class ScriptedLLM:
-    """Emulates Claude: first turn calls two tools in parallel, second answers."""
+    """A tool-calling model: first turn calls two tools in parallel, second answers."""
 
     provider = "anthropic"
-    model = "scripted-claude"
+    model = "scripted-model"
 
     def __init__(self):
-        self.calls: list[list[dict]] = []
+        self.calls: list[list] = []
 
     async def complete(self, system, messages, tools, context):
         self.calls.append(messages)
         if len(self.calls) == 1:
-            assert any(t["name"] == "check_refund_eligibility" for t in tools)
-            assert "<context>" in messages[-1]["content"][-1]["text"]  # per-turn facts outside the system prompt
-            calls = [ToolCall("toolu_a", "get_order", {"order_id": "WA-100114"}),
-                     ToolCall("toolu_b", "check_refund_eligibility", {"order_id": "WA-100114",
-                                                                      "reason_code": "wrong_item"})]
-            raw = [{"type": "tool_use", "id": c.id, "name": c.name, "input": c.input} for c in calls]
-            return AssistantTurn("", calls, "tool_use", raw, self.model, 120, 40)
-        last = messages[-1]
-        assert last["role"] == "user" and [b["type"] for b in last["content"]] == ["tool_result", "tool_result"]
-        elig = json.loads(last["content"][1]["content"])
-        text = f"Yes, it's eligible for up to ${elig['max_refundable_amount']}."
-        return AssistantTurn(text, [], "end_turn", [{"type": "text", "text": text}], self.model, 300, 30)
+            assert len(tools) == 13 and any(t["name"] == "check_eligibility" for t in tools)
+            assert isinstance(messages[-1], HumanMessage)
+            assert "<context>" in content_text(messages[-1])  # per-turn facts outside the system prompt
+            calls = [ToolCall("call_a", "get_order", {"order_id": "WA-100114"}),
+                     ToolCall("call_b", "check_eligibility", {"order_id": "WA-100114", "action": "refund",
+                                                              "reason_code": "wrong_item"})]
+            msg = AIMessage("", tool_calls=[{"id": c.id, "name": c.name, "args": c.input} for c in calls])
+            return AssistantTurn("", calls, "tool_use", msg, self.model, 120, 40)
+        results = [m for m in messages if isinstance(m, ToolMessage)]
+        assert [m.tool_call_id for m in results] == ["call_a", "call_b"]  # ID pairs kept, in order
+        elig = json.loads(results[1].content)
+        text = f"Yes, it is eligible for up to ${elig['max_refundable_amount']}."
+        return AssistantTurn(text, [], "done", AIMessage(text), self.model, 300, 30)
+
+    async def summarize(self, instructions, content, max_tokens):
+        raise AssertionError("no compression expected in a short run")
 
 
 class FailingLLM:
     provider = "anthropic"
-    model = "claude-down"
+    model = "model-down"
 
     async def complete(self, *a, **k):
+        raise LLMError("LLM unreachable", retryable=True)
+
+    async def summarize(self, *a, **k):
         raise LLMError("LLM unreachable", retryable=True)
 
 
 class TestLLMIntegration:
     async def test_llm_tool_loop_with_parallel_results(self, client, auth, container):
         llm = ScriptedLLM()
-        container.agent.llm_factory = lambda: llm
+        container.agent.llm_factory = lambda spec: llm
         out = await chat(client, auth, "C-100005", "Was the wrong bottle refundable?", session="S-LLM")
-        assert out["message"] == "Yes, it's eligible for up to $83.18."
-        assert out["tools_used"] == ["get_order", "check_refund_eligibility"] and len(llm.calls) == 2
+        assert out["message"] == "Yes, it is eligible for up to $83.18."
+        assert out["tools_used"] == ["get_order", "check_eligibility"] and len(llm.calls) == 2
         run = (await client.get(f"{API}/agent/runs/{out['run_id']}", headers=auth("C-100005"))).json()
         assert (run["llm_calls"], run["input_tokens"], run["output_tokens"]) == (2, 420, 70)
-        assert run["model"] == "scripted-claude"
+        assert run["model"] == "scripted-model"
 
-    async def test_llm_outage_falls_back_to_rule_based(self, client, auth, container):
-        container.agent.llm_factory = FailingLLM
+    async def test_llm_outage_answers_politely_without_silent_fallback(self, client, auth, container):
+        container.agent.llm_factory = lambda spec: FailingLLM()
         out = await chat(client, auth, "C-100004", "Where is my latest order?", session="S-DOWN")
-        assert out["status"] == "completed" and out["llm_provider"] == "rule_based"
-        assert "WA-100120" in out["message"]
+        assert out["stop_reason"] == "model_error" and out["tools_used"] == []
+        assert "select another model" in out["message"] and out["pending_action"] is None
         steps = (await client.get(f"{API}/agent/runs/{out['run_id']}/steps", headers=auth("C-100004"))).json()
-        assert any(s["name"] == "llm_fallback" for s in steps)
+        assert not any(s["name"] == "llm_fallback" for s in steps)
         assert any(s["event_type"] == "error" and s["name"] == "llm_call" for s in steps)
 
 
 async def test_gated_tool_never_writes_without_confirmation(client, auth, container):
-    """Even a model that calls request_refund directly only creates a pending action."""
+    """Even a model that calls submit_claim directly only creates a pending action."""
 
     class EagerLLM:
         provider, model = "anthropic", "eager"
@@ -266,14 +277,14 @@ async def test_gated_tool_never_writes_without_confirmation(client, auth, contai
         async def complete(self, system, messages, tools, context):
             EagerLLM.n += 1
             if EagerLLM.n == 1:
-                c = ToolCall("toolu_x", "request_refund", {"order_id": "WA-100114", "reason_code": "wrong_item"})
-                return AssistantTurn("", [c], "tool_use",
-                                     [{"type": "tool_use", "id": c.id, "name": c.name, "input": c.input}], "eager")
-            result = json.loads(messages[-1]["content"][0]["content"])
+                c = ToolCall("call_x", "submit_claim", {"order_id": "WA-100114", "reason_code": "wrong_item"})
+                msg = AIMessage("", tool_calls=[{"id": c.id, "name": c.name, "args": c.input}])
+                return AssistantTurn("", [c], "tool_use", msg, "eager")
+            result = json.loads(messages[-1].content)
             assert result["status"] == "confirmation_required"
-            return AssistantTurn("Shall I?", [], "end_turn", [{"type": "text", "text": "Shall I?"}], "eager")
+            return AssistantTurn("Shall I?", [], "done", AIMessage("Shall I?"), "eager")
 
-    container.agent.llm_factory = EagerLLM
+    container.agent.llm_factory = lambda spec: EagerLLM()
     out = await chat(client, auth, "C-100005", "refund", session="S-EAGER")
     assert out["requires_confirmation"] is True
     async with container.session_factory() as db:

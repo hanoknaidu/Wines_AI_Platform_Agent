@@ -2,13 +2,14 @@
 an environment variable of the same name (case-insensitive) or by `.env`."""
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 
@@ -22,7 +23,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_json: bool = True
     api_prefix: str = "/api/v1"
-    cors_origins: list[str] = Field(
+    cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:5173"])
     # Seed scenarios are written relative to 2026-11-19. Freeze the clock for demos
     # and tests; leave empty in production so the real time is used.
@@ -50,9 +51,16 @@ class Settings(BaseSettings):
     rate_limit_tool_per_minute: int = 240
     rate_limit_chat_per_minute: int = 30
 
-    # --- knowledge base ----------------------------------------------------
+    # --- knowledge base / RAG ----------------------------------------------
     kb_path: Path = ROOT_DIR / "_KB"
     kb_top_k: int = 4
+    # "ollama": hybrid search (pgvector + BM25) with local nomic-embed-text; "none": BM25 only
+    kb_embedding_provider: Literal["ollama", "none"] = "ollama"
+    kb_embedding_model: str = "nomic-embed-text"
+    kb_embedding_dim: int = 768
+    ollama_base_url: str = "http://localhost:11434"
+    kb_embedding_timeout_s: float = 10.0
+    kb_min_similarity: float = 0.63  # calibrated 2026-12-04, see AGENT_HARNESS_PLAN §19
 
     # --- tool API client (agent -> Category 1 APIs) ------------------------
     tool_api_base_url: str | None = None  # None = in-process ASGI transport
@@ -61,17 +69,38 @@ class Settings(BaseSettings):
     circuit_breaker_failure_threshold: int = 5
     circuit_breaker_reset_s: float = 30.0
 
-    # --- LLM ---------------------------------------------------------------
-    llm_provider: Literal["auto", "anthropic", "rule_based"] = "auto"
+    # --- model gateway (app/agent/harness/gateway/) ------------------------------------
+    # Offered models = the approved list below whose provider has a key (AGENT_DESIGN D-4).
     anthropic_api_key: SecretStr | None = None
-    anthropic_model: str = "claude-opus-5-5"
+    openai_api_key: SecretStr | None = None
+    agent_models_enabled: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["claude-sonnet-5-5", "claude-haiku-5-5", "gpt-6.2-sol", "gpt-6-luna"])
+    agent_default_model: str = "claude-sonnet-5-5"
+    # The rule-based planner as an explicit, selectable "rule-based" model (never in production).
+    agent_offline_model: bool = True
     anthropic_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
     anthropic_max_tokens: int = 16000
-    anthropic_timeout_s: float = 90.0
-    anthropic_max_retries: int = 2
-    anthropic_fallbacks_enabled: bool = True
-    agent_max_iterations: int = 8
-    agent_history_turns: int = 10
+    openai_reasoning_effort: Literal["low", "medium", "high"] = "medium"
+    openai_max_tokens: int = 16000
+    llm_timeout_s: float = 45.0  # per model call, one retry; nests under the run timeout
+    # Local chat models served by Ollama (OLLAMA_BASE_URL), e.g. "qwen3:8b,llama3.1:8b". Empty = none.
+    # Listing a model approves it. The agent loop needs tool calling: check `ollama show <model>`.
+    ollama_chat_models: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    ollama_context_window: int = 32_768
+    ollama_max_tokens: int = 4_000
+    # Per-customer daily limit on chat messages (0 = off)
+    agent_daily_messages_per_customer: int = 200
+
+    # --- harness: loop, history, context engineering, decision log -----------
+    agent_max_iterations: int = 10
+    agent_run_timeout_s: float = 150.0
+    agent_history_turns: int = 10           # safety cap on turns loaded from the DB
+    agent_history_turn_limit: int = 5       # compress when prior turns exceed this
+    agent_history_verbatim_turns: int = 2   # turns kept verbatim next to the summary
+    agent_context_budget_tokens: int = 64_000
+    agent_tool_budget_share: float = 0.20   # tool inventory + tool results
+    agent_summary_max_tokens: int = 2_000
+    agent_decision_log_path: Path | None = None  # unset = off
 
     # --- chat streaming (POST /agent/chat/stream) ---------------------------
     # The agent returns its answer whole, so the stream sends it in word chunks.
@@ -86,22 +115,35 @@ class Settings(BaseSettings):
     agent_refund_limit_cents: int = 15000
     agent_goodwill_limit_cents: int = 1500
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("ollama_chat_models")
+    @classmethod
+    def _model_ids_fit(cls, v: list[str]) -> list[str]:
+        too_long = [m for m in v if len(m) > 60]  # agent_runs.model is VARCHAR(60)
+        if too_long:
+            raise ValueError(f"Ollama model names longer than 60 characters: {too_long}")
+        return v
+
+    @field_validator("cors_origins", "agent_models_enabled", "ollama_chat_models", mode="before")
     @classmethod
     def _split_origins(cls, v: object) -> object:
-        if isinstance(v, str) and not v.startswith("["):
+        """Env values may be a JSON list or comma-separated (NoDecode: pydantic-settings
+        would otherwise JSON-decode first and reject `a,b`)."""
+        if isinstance(v, str):
+            v = v.strip()
+            if v.startswith("["):
+                return json.loads(v)
             return [o.strip() for o in v.split(",") if o.strip()]
         return v
+
+    @field_validator("anthropic_api_key", "openai_api_key", "agent_decision_log_path", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, v: object) -> object:
+        """`KEY=` in .env or `${KEY:-}` in compose means "not set", not an empty secret or path."""
+        return None if isinstance(v, str) and not v.strip() else v
 
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
-
-    @property
-    def resolved_llm_provider(self) -> Literal["anthropic", "rule_based"]:
-        if self.llm_provider == "auto":
-            return "anthropic" if self.anthropic_api_key else "rule_based"
-        return self.llm_provider
 
 
 @lru_cache

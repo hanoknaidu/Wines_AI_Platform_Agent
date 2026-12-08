@@ -34,7 +34,8 @@ PG_URL = os.getenv("TEST_DATABASE_URL")
 def make_settings(**overrides) -> Settings:
     base = dict(
         environment="test", log_level="WARNING", log_json=True, reference_now=REFERENCE_NOW,
-        database_url=PG_URL or "sqlite+aiosqlite:///:memory:", llm_provider="rule_based", anthropic_api_key=None,
+        database_url=PG_URL or "sqlite+aiosqlite:///:memory:", anthropic_api_key=None, openai_api_key=None,
+        kb_embedding_provider="none", agent_decision_log_path=None,
         rate_limit_tool_per_minute=10_000, rate_limit_chat_per_minute=10_000, kb_path=ROOT / "_KB",
         jwt_secret="test-secret-0123456789abcdef0123456789",
     )

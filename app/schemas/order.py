@@ -84,6 +84,7 @@ class OrderDetail(ApiModel):
     order_id: str
     customer_id: str
     status: str
+    status_description: str
     payment_status: str
     hold_reason_category: str | None
     fulfillment_type: str
@@ -95,6 +96,9 @@ class OrderDetail(ApiModel):
     cancel_reason: str | None
     delivery_window_start: UtcDateTime | None
     delivery_window_end: UtcDateTime | None
+    eta_window_start: UtcDateTime | None
+    eta_window_end: UtcDateTime | None
+    last_updated_at: UtcDateTime
     substitution_preference: str
     is_gift: bool
     shipping_address: OrderAddressOut | None

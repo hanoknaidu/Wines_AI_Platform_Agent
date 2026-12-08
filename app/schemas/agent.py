@@ -16,6 +16,23 @@ class ChatRequest(ApiModel):
         description="Set when the customer clicks 'Confirm' on a pending action returned by a previous turn",
     )
     channel: Literal["web_chat", "mobile_app", "sms"] = "web_chat"
+    model: str | None = Field(
+        None, pattern=r"^[a-z0-9][a-z0-9.\-]{1,59}$", examples=["claude-sonnet-5-5"],
+        description="A model ID from GET /agent/models; omit for the default. Unknown or unavailable: 422",
+    )
+
+
+class ModelOut(ApiModel):
+    id: str
+    label: str
+    provider: str
+    context_window: int
+    default: bool
+
+
+class ModelsOut(ApiModel):
+    default_model: str | None
+    models: list[ModelOut]
 
 
 class IntentOut(ApiModel):
@@ -54,7 +71,7 @@ class ExecutedActionOut(ApiModel):
 class ChatResponse(ApiModel):
     session_id: str
     run_id: str
-    status: Literal["completed", "failed"]
+    status: Literal["completed", "failed", "cancelled"]
     message: str
     intent: IntentOut | None
     tools_used: list[str]
@@ -64,6 +81,9 @@ class ChatResponse(ApiModel):
     executed_action: ExecutedActionOut | None
     escalation: EscalationOut | None
     llm_provider: str
+    model: str | None = None  # the model that answered
+    # done | iteration_limit | model_error | refused | truncated | compliance | timeout | error
+    stop_reason: str | None = None
     duration_ms: int
 
 
@@ -102,7 +122,7 @@ class AssistantMeta(ApiModel):
     conversation renders the same bylines, action cards and receipts."""
 
     run_id: str
-    status: Literal["completed", "failed"]
+    status: Literal["completed", "failed", "cancelled"]
     intent: IntentOut | None
     tools_used: list[str]
     kb_sources: list[KbSource]
@@ -111,6 +131,9 @@ class AssistantMeta(ApiModel):
     executed_action: ExecutedActionOut | None
     escalation: EscalationOut | None
     llm_provider: str
+    model: str | None = None  # the model that answered
+    # done | iteration_limit | model_error | refused | truncated | compliance | timeout | error
+    stop_reason: str | None = None
     duration_ms: int
 
 

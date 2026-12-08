@@ -11,3 +11,5 @@ build/
 _DB/.ecommerce-build-*
 # local SQLite databases (the reference build _DB/ecommerce.db IS tracked)
 /*.db
+# runtime output: decision_log.md and other local artifacts (never commit; repo is public)
+var/
