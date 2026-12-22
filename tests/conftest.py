@@ -10,7 +10,6 @@ import asyncio
 import os
 import shutil
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -21,12 +20,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app.container import Container  # noqa: E402
+from app.core.clock import SEED_REFERENCE_NOW  # noqa: E402
 from app.core.config import Settings  # noqa: E402
 from app.db.seed import load_seed  # noqa: E402
 from app.db.session import create_engine  # noqa: E402
 from app.main import create_app  # noqa: E402
 
-REFERENCE_NOW = datetime(2026, 11, 19, 18, 0, tzinfo=UTC)
+REFERENCE_NOW = SEED_REFERENCE_NOW
 SEED_SOURCE = ROOT / "_DB" / "ecommerce.db"
 PG_URL = os.getenv("TEST_DATABASE_URL")
 

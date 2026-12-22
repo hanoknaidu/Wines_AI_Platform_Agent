@@ -25,8 +25,8 @@ class Settings(BaseSettings):
     api_prefix: str = "/api/v1"
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:5173"])
-    # Seed scenarios are written relative to 2026-11-19. Freeze the clock for demos
-    # and tests; leave empty in production so the real time is used.
+    # Empty = real clock (demos rebase the seed onto today, see scripts/load_seed.py).
+    # Tests freeze it at SEED_REFERENCE_NOW (2026-11-19), the seed's original dates.
     reference_now: datetime | None = None
 
     # --- database ----------------------------------------------------------
@@ -135,7 +135,7 @@ class Settings(BaseSettings):
             return [o.strip() for o in v.split(",") if o.strip()]
         return v
 
-    @field_validator("anthropic_api_key", "openai_api_key", "agent_decision_log_path", mode="before")
+    @field_validator("anthropic_api_key", "openai_api_key", "agent_decision_log_path", "reference_now", mode="before")
     @classmethod
     def _blank_is_unset(cls, v: object) -> object:
         """`KEY=` in .env or `${KEY:-}` in compose means "not set", not an empty secret or path."""

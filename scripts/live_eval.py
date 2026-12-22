@@ -40,6 +40,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.agent.harness.gateway import catalog  # noqa: E402
 from app.container import Container  # noqa: E402
+from app.core.clock import SEED_REFERENCE_NOW  # noqa: E402
 from app.core.config import Settings  # noqa: E402
 from app.db.seed import load_seed  # noqa: E402
 from app.db.session import create_engine  # noqa: E402
@@ -48,7 +49,7 @@ from app.main import create_app  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts"))
 from live_eval_scenarios import SCENARIOS  # noqa: E402
 
-REFERENCE_NOW = datetime(2026, 11, 19, 18, 0, tzinfo=UTC)
+REFERENCE_NOW = SEED_REFERENCE_NOW
 SEED_SOURCE = ROOT / "_DB" / "ecommerce.db"
 MONEY_RE = re.compile(r"\$\s?(\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\d+(?:\.\d{2})?)")
 API = "/api/v1/agent"
