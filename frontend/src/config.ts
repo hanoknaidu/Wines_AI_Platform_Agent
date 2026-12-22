@@ -32,6 +32,8 @@ export const config = {
   storageKey: "sipguide.conversations.v1",
   /** Backend mode: only UI choices (offer answered, reopen asked) and the open conversation. */
   uiStateKey: "sipguide.ui.v1",
+  /** The model chosen in the prompt bar (backend mode only). */
+  modelKey: "sipguide.model.v1",
   /** Most conversations the history list loads. */
   historyLimit: 200,
 };

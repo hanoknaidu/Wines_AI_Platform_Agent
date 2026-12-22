@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { agentClient } from "../api/agentClient";
 import { conversationStore as store } from "../api/conversationStore";
-import { describeError } from "../api/http";
+import { ApiError, describeError } from "../api/http";
 import { config } from "../config";
 import { buildAgentContext } from "../lib/context";
 import { newConversationId, newMessageId, newTurnId } from "../lib/ids";
@@ -22,7 +22,17 @@ function initialState(): ChatState {
   return { conversations: [], activeId: loadActiveId() };
 }
 
-export function useChat() {
+export interface ChatOptions {
+  /** The model to answer with (read at send time); null = the server's default. */
+  model?: string | null;
+  /** The server refused that model (no longer offered). */
+  onModelRejected?: () => void;
+}
+
+export function useChat(options: ChatOptions = {}) {
+  /** Read when each request starts, so a model picked mid-conversation applies to the next question. */
+  const modelOptions = useRef(options);
+  modelOptions.current = options;
   const [state, dispatch] = useReducer(chatReducer, undefined, initialState);
   const [historyStatus, setHistoryStatus] = useState<HistoryStatus>(store.local ? "ready" : "loading");
   const stateRef = useRef(state);
@@ -101,6 +111,7 @@ export function useChat() {
           message: turn.human.content,
           confirm_action_id: turn.confirmActionId ?? null,
           channel: config.channel,
+          model: modelOptions.current.model ?? null,
         },
         context,
         {
@@ -127,6 +138,7 @@ export function useChat() {
       });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
+      if (error instanceof ApiError && error.code === "MODEL_NOT_SUPPORTED") modelOptions.current.onModelRejected?.();
       dispatch({ type: "fail", conversationId, turnId: turn.id, error: describeError(error) });
     } finally {
       inFlight.current.delete(turn.id);

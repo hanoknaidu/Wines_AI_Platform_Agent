@@ -1,6 +1,8 @@
 import { ArrowUp, Square, X } from "lucide-react";
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { config } from "../config";
+import type { ModelOut } from "../types";
+import { ModelPicker } from "./ModelPicker";
 
 interface ComposerProps {
   busy: boolean;
@@ -13,6 +15,10 @@ interface ComposerProps {
   ticket: string | null;
   /** An offer above is waiting for a yes or no. */
   offerOpen: boolean;
+  /** Models offered by the server; empty = no picker (mock agent, or the list didn't load). */
+  models?: ModelOut[];
+  model?: string | null;
+  onModelChange?: (id: string) => void;
 }
 
 export interface ComposerHandle {
@@ -21,7 +27,7 @@ export interface ComposerHandle {
 
 const COUNTER_THRESHOLD = config.maxMessageLength - 400;
 
-export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer({ busy, onSend, onStop, onTalkToPerson, ticket, offerOpen }, ref) {
+export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer({ busy, onSend, onStop, onTalkToPerson, ticket, offerOpen, models = [], model = null, onModelChange }, ref) {
   const [text, setText] = useState("");
   const [held, setHeld] = useState(false);
   const [noteFor, setNoteFor] = useState<string | null>(null);
@@ -97,6 +103,18 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           autoComplete="off"
           enterKeyHint="send"
         />
+        {onModelChange && (
+          <ModelPicker
+            models={models}
+            selected={model}
+            disabled={busy}
+            onChange={(id) => {
+              onModelChange(id);
+              // Back to typing, except on touch screens where it would pop the keyboard.
+              if (window.matchMedia("(pointer: fine)").matches) textarea.current?.focus();
+            }}
+          />
+        )}
         {busy ? (
           <button type="button" className="composer__send composer__send--stop" onClick={onStop} aria-label="Stop answer">
             <Square size={12} strokeWidth={0} fill="currentColor" aria-hidden />

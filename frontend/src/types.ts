@@ -52,6 +52,8 @@ export interface ChatRequest {
   message: string;
   confirm_action_id: string | null;
   channel: "web_chat" | "mobile_app" | "sms";
+  /** A model ID from GET /agent/models; null = the server's default. */
+  model?: string | null;
 }
 
 /** POST /api/v1/agent/chat response body. */
@@ -68,7 +70,27 @@ export interface ChatResponse {
   executed_action: ExecutedActionOut | null;
   escalation: EscalationOut | null;
   llm_provider: string;
+  /** The model that answered (null for older runs). */
+  model?: string | null;
+  /** done | iteration_limit | model_error | refused | truncated | compliance | timeout | error */
+  stop_reason?: string | null;
   duration_ms: number;
+}
+
+/** GET /api/v1/agent/models item: a model the customer may choose. */
+export interface ModelOut {
+  id: string;
+  label: string;
+  /** anthropic | openai | ollama | rule_based */
+  provider: string;
+  context_window: number;
+  default: boolean;
+}
+
+/** GET /api/v1/agent/models: only models that are approved and whose provider key is set. */
+export interface ModelsOut {
+  default_model: string | null;
+  models: ModelOut[];
 }
 
 /** GET/POST /api/v1/agent/sessions: one conversation as the backend stores it. */
