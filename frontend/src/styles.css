@@ -1179,9 +1179,27 @@ button:disabled {
   pointer-events: none;
 }
 
-@media (max-width: 480px) {
+/* Phones: the question gets the full width; the picker and send button sit below it. */
+@media (max-width: 600px) {
+  .composer__field:has(.model-picker) {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .composer__field:has(.model-picker) textarea {
+    flex: 1 0 100%;
+  }
+
+  .model-picker {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: calc(100% - 32px); /* leaves room for the send button on the same row */
+    margin-left: -12px;
+    margin-right: auto;
+  }
+
   .model-picker select {
-    max-width: 128px;
+    max-width: 100%;
   }
 }
 
