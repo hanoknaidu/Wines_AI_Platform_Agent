@@ -66,6 +66,7 @@ export function describeError(error: unknown): string {
         : "You're sending messages faster than we can answer. Try again in a moment.";
     }
     if (error.code === "SESSION_NOT_FOUND") return "This conversation is no longer available. Start a new one.";
+    if (error.code === "MODEL_NOT_SUPPORTED") return "That model isn't available right now. We've switched to the default; please try again.";
     if (error.code === "SESSION_CLOSED") return "This conversation is closed. Start a new one to keep going.";
     if (error.status === 0 || error.status >= 500) return "SipGuide couldn't reach the support service.";
     return error.message;

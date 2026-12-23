@@ -6,6 +6,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TurnView } from "./components/TurnView";
 import { announcementFor, conversationTickets, notePrefix, openActionTurn, supportStatus, type TicketInfo } from "./lib/status";
 import { useChat } from "./state/useChat";
+import { useModels } from "./state/useModels";
 
 const TALK_TO_PERSON = "I'd like to talk to a person.";
 /** Matches the pending line's switch to "taking longer" in TurnView. */
@@ -17,7 +18,8 @@ function focusIfFinePointer(target: ComposerHandle | null) {
 }
 
 export default function App() {
-  const chat = useChat();
+  const models = useModels();
+  const chat = useChat({ model: models.selected, onModelRejected: models.rejected });
   const { active } = chat;
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [announcement, setAnnouncement] = useState("");
@@ -228,6 +230,9 @@ export default function App() {
             onTalkToPerson={talkToPerson}
             ticket={ticket}
             offerOpen={offerOpen}
+            models={models.models}
+            model={models.selected}
+            onModelChange={models.choose}
           />
         </div>
       </main>

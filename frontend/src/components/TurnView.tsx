@@ -286,6 +286,11 @@ export function TurnView({
                 <>
                   <dt>Run</dt>
                   <dd>{meta.run_id}</dd>
+                  <dt>Model</dt>
+                  <dd>
+                    {meta.model ?? meta.llm_provider}
+                    {meta.stop_reason && meta.stop_reason !== "done" ? ` (stopped: ${meta.stop_reason})` : ""}
+                  </dd>
                   <dt>Intent</dt>
                   <dd>
                     {meta.intent?.name ?? "—"} ({meta.intent?.confidence.toFixed(2) ?? "—"})

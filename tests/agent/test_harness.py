@@ -24,6 +24,7 @@ from app.agent.harness.rag import retriever as retriever_mod
 from app.agent.harness.rag.knowledge_base import KnowledgeBase
 from app.agent.harness.rag.retriever import HybridRetriever
 from app.agent.harness.rag.vector_store import VectorHit
+from app.schemas.agent import ChatRequest
 from app.agent.harness.scratchpad import Scratchpad
 from app.agent.harness.tools.registry import tool_definitions
 from app.models import SupportTicket
@@ -90,6 +91,8 @@ def test_local_ollama_models_are_offered_and_built_without_a_key():
     assert (chat_model.model, chat_model.base_url, chat_model.num_predict) == (
         "llama3.1:8b", "http://ollama:11434", s.ollama_max_tokens)
     assert langchain_llm._stop_reason(AIMessage("cut", response_metadata={"done_reason": "length"})) == "max_tokens"
+    # The chat picker sends a local model's tag as ChatRequest.model, so the schema must accept it.
+    assert ChatRequest(customer_id="C-100005", session_id="SESSION1001", message="hi", model="llama3.1:8b").model == "llama3.1:8b"
 
 
 def test_blank_keys_and_log_path_mean_unset():

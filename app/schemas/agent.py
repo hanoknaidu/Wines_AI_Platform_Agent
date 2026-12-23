@@ -17,7 +17,7 @@ class ChatRequest(ApiModel):
     )
     channel: Literal["web_chat", "mobile_app", "sms"] = "web_chat"
     model: str | None = Field(
-        None, pattern=r"^[a-z0-9][a-z0-9.\-]{1,59}$", examples=["claude-sonnet-5-5"],
+        None, pattern=r"^[a-z0-9][a-z0-9.:_\-]{1,59}$", examples=["claude-sonnet-5-5", "llama3.1:8b"],
         description="A model ID from GET /agent/models; omit for the default. Unknown or unavailable: 422",
     )
 
